@@ -1,4 +1,4 @@
-const CACHE = 'universe-desk-v41';
+const CACHE = 'universe-desk-v43';
 const ASSETS = [
   './',
   './index.html',

@@ -499,8 +499,22 @@ CLOUD.url = cleanUrl(CLOUD.url); CLOUD.key = String(CLOUD.key || '').trim();
 try { SESSION = JSON.parse(localStorage.getItem('universedesk_auth')); } catch(e) {}
 if (SESSION && !(SESSION.user && SESSION.user.id && CLOUD.url && CLOUD.key)) SESSION = null;
 if (SESSION) KEY = BASE_KEY + ':u:' + SESSION.user.id;
-const BRS = ['Raw','SmackDown','NXT','Free Agency'], BR3 = BRS.slice(0,3);
-const COL = {Raw:'#e11d2e', SmackDown:'#2a7bf0', NXT:'#a0a6b4', 'Free Agency':'#9b5de5'};
+let BRS = ['Raw','SmackDown','NXT','Free Agency'], BR3 = BRS.slice(0,3), BRCFG = [];
+const COL = {}, HBC = {}, BRTAG = {}, WK = {};
+const DEF_BRANDS = [
+  {name:'Raw',color:'#e11d2e',theme:'Raw',wk:1,tag:'A marca vermelha está pronta para mais uma semana de ação!'},
+  {name:'SmackDown',color:'#2a7bf0',theme:'SmackDown',wk:5,tag:'Prepare-se para uma noite inesquecível!'},
+  {name:'NXT',color:'#d9a81e',color2:'#a0a6b4',theme:'NXT',wk:2,dev:true,tag:'A próxima geração está pronta para brilhar!'}];
+function applyBrands(list){
+  BRCFG = list; BR3 = list.map(b => b.name); BRS = BR3.concat('Free Agency');
+  [COL,HBC,BRTAG,WK].forEach(o => Object.keys(o).forEach(k => delete o[k]));
+  list.forEach(b => { HBC[b.name] = b.color; COL[b.name] = b.color2 || b.color; BRTAG[b.name] = b.tag || ('Mais uma semana de ação na ' + b.name + '!'); WK[b.name] = b.wk == null ? 3 : b.wk; });
+  COL['Free Agency'] = HBC['Free Agency'] = '#9b5de5';
+}
+const brandCfg = b => BRCFG.find(x => x.name === b);
+const isDev = b => { const c = brandCfg(b); return !!(c && c.dev); };
+const devName = () => { const c = BRCFG.find(x => x.dev); return c ? c.name : ''; };
+applyBrands(JSON.parse(JSON.stringify(DEF_BRANDS)));
 const DIV = ['Masculino','Feminino'], CARD = ['Main Eventer','Midcard','Lowcard'];
 const ST = ['Ativo','Lesionado','Ausente','Em Desenvolvimento'];
 const LVS = ['Main Event','Midcard','Lowcard','Tag Team'];
@@ -513,10 +527,49 @@ const N = {
 const LV = ['Main Event','Midcard','Lowcard','Tag Team','Main Event','Midcard','Lowcard'];
 const uid = () => Math.random().toString(36).slice(2,9);
 const mkT = (n,b,lv) => ({id:uid(), name:n, brand:b, lv, champ:'', since:'', reigns:0, defs:0, rank:[], obs:''});
-const seed = () => ({roster:[], teams:[], titles: BR3.flatMap(b => N[b].split(',').map((n,j) => mkT(n,b,LV[j]))), factions:[], feuds:[], shows:[], year:{}, matchTypes:['Promo','Single','Tag Team','Triple Threat','Fatal 4-Way','Battle Royal','Royal Rumble','Ladder Match','Tables Match','TLC','Hell in a Cell','Steel Cage','No Holds Barred','Iron Man','Submission','Last Man Standing'], pushBoard:{suggestions:{men:[],women:[],tagMen:[],tagWomen:[]}, selected:{singles:[],tags:[]}, activeBonus:{singles:[],tags:[]}, lastPpvId:'', pending:false}, promoAdded:true});
+
+/* HEAT-CORE:BEGIN (funções puras: testadas em tests/heat.test.js) */
+const HEAT_MIN = 1, HEAT_MAX = 5, HEAT_INICIAL = 3, LIMITE_PARADA = 3;   // LIMITE_PARADA = semanas sem avanço
+const uWeek = d => { if (!d) return null; const p = String(d).split('-').map(Number); if (p.length < 3 || p.some(isNaN)) return null; return Math.floor((Date.UTC(p[0], p[1]-1, p[2]) / 86400000 + 3) / 7); };   // semana começa na segunda
+const uWeekStart = w => new Date((w * 7 - 3) * 86400000).toISOString().slice(0, 10);
+const clampHeat = v => Math.max(HEAT_MIN, Math.min(HEAT_MAX, v));
+const heatDeltaLuta = est => (typeof est !== 'number' || isNaN(est)) ? 0 : est >= 4 ? 1 : est <= 2 ? -1 : 0;
+function calcularHeat(o) {
+  const desde = o.desde, atual = o.semanaAtual, limite = o.limite == null ? LIMITE_PARADA : o.limite;
+  let heat = clampHeat(o.inicial == null ? HEAT_INICIAL : o.inicial), ult = o.ultimoAvancoBase == null ? desde : o.ultimoAvancoBase;
+  const log = [], por = {}, ordem = {etapa: 0, luta: 1, manual: 2};
+  (o.eventos || []).forEach((e, i) => { if (e && e.semana != null && e.semana >= desde && e.semana <= atual) (por[e.semana] = por[e.semana] || []).push(Object.assign({_i: i}, e)); });
+  for (let w = desde; w <= atual; w++) {
+    const lista = (por[w] || []).sort((a, b) => (ordem[a.tipo] - ordem[b.tipo]) || String(a.ref || a.id || '').localeCompare(String(b.ref || b.id || '')) || a._i - b._i);
+    let avanco = false;
+    lista.forEach(e => {
+      let d = 0, motivo = e.motivo || '';
+      if (e.tipo === 'luta') { avanco = true; d = heatDeltaLuta(e.estrelas); if (!motivo) motivo = d > 0 ? 'Luta bem avaliada' : d < 0 ? 'Luta mal avaliada' : 'Luta registrada'; }
+      else if (e.tipo === 'etapa') { avanco = true; d = 1; if (!motivo) motivo = 'Etapa avançada'; }
+      else if (e.tipo === 'manual') { d = e.pedido | 0; if (!motivo) motivo = 'Ajuste manual'; }
+      else return;
+      const novo = clampHeat(heat + d), ap = novo - heat; heat = novo;
+      if (ap !== 0) log.push({semana: w, delta: ap, motivo, tipo: e.tipo, ref: e.ref, id: e.id, pedido: d});   // só entra no log o que mudou o heat
+    });
+    if (avanco) ult = Math.max(ult, w);
+    if (w < atual && w > desde && !avanco) {   // semana encerrada, sem avanço (a semana de criação não conta)
+      const novo = clampHeat(heat - 1), ap = novo - heat; heat = novo;
+      if (ap !== 0) log.push({semana: w, delta: ap, motivo: 'Semana sem avanço', tipo: 'semana'});
+    }
+  }
+  const semanasParada = Math.max(0, atual - ult);
+  return {heat, log, ultimoAvanco: ult, semanasParada, parada: semanasParada >= limite};
+}
+const heatLabelKey = h => h <= 2 ? 0 : h === 3 ? 1 : h === 4 ? 2 : 3;
+const HEAT_LABELS = {pt: ['Fria', 'Morna', 'Quente', 'Pegando fogo'], en: ['Cold', 'Warm', 'Hot', 'On fire']};
+/* HEAT-CORE:END */
+
+const seed = () => ({roster:[], teams:[], brands: JSON.parse(JSON.stringify(DEF_BRANDS)), titles: ['Raw','SmackDown','NXT'].flatMap(b => N[b].split(',').map((n,j) => mkT(n,b,LV[j]))), factions:[], feuds:[], shows:[], year:{}, matchTypes:['Promo','Single','Tag Team','Triple Threat','Fatal 4-Way','Battle Royal','Royal Rumble','Ladder Match','Tables Match','TLC','Hell in a Cell','Steel Cage','No Holds Barred','Iron Man','Submission','Last Man Standing'], pushBoard:{suggestions:{men:[],women:[],tagMen:[],tagWomen:[]}, selected:{singles:[],tags:[]}, activeBonus:{singles:[],tags:[]}, lastPpvId:'', pending:false}, promoAdded:true});
 
 function mig(o) {
-  if (!o || !o.titles) return seed();
+  if (!o || !o.titles) { const sd = seed(); applyBrands(sd.brands); return sd; }
+  if (!o.brands || !o.brands.length) o.brands = JSON.parse(JSON.stringify(DEF_BRANDS));
+  applyBrands(o.brands);
   ['roster','teams','factions','feuds','shows'].forEach(k => o[k] = o[k] || []);
   o.pushBoard = o.pushBoard || {suggestions:{men:[],women:[],tagMen:[],tagWomen:[]}, selected:{singles:[],tags:[]}, activeBonus:{singles:[],tags:[]}, lastPpvId:'', pending:false};
   o.pushBoard.suggestions = o.pushBoard.suggestions || {men:[],women:[],tagMen:[],tagWomen:[]};
@@ -531,6 +584,14 @@ function mig(o) {
     f.sideB = f.sideB || (f.b?[f.b]:[]);
     f.participants = f.participants || [];
     f.resolved = !!f.resolved;
+    if (f.heat == null) f.heat = HEAT_INICIAL;
+    f.heatLog = f.heatLog || []; f.heatManual = f.heatManual || []; f.stepEvents = f.stepEvents || [];
+    if (f.heatDesde == null) {   // rivalidades antigas: o heat começa agora (sem penalizar o passado)
+      const ud = uDateOf(o), wa = uWeek(ud);
+      f.heatDesde = wa; f.heatInicial = HEAT_INICIAL;
+      const ds = [f.touched].concat((f.timeline || []).map(e => e.date)).map(uWeek).filter(x => x != null && x <= wa);
+      f.ultimoAvancoBase = ds.length ? Math.max.apply(null, ds) : wa; f.ultimoAvancoSemana = f.ultimoAvancoBase;
+    }
   });
   o.year = o.year || {};
   o.stories = o.stories || [];
@@ -552,9 +613,9 @@ function mig(o) {
     r.stats = r.stats || {wins:0,losses:0,draws:0};
   });
   o.titles.forEach(t => { t.rank = t.rank || (t.q || []).filter(Boolean); t.history = t.history || []; if(t.champ && !t.history.some(h=>h.champion===t.champ)) { const tm=(o.teams||[]).find(x=>x.id===t.champ); t.history.push({champion:t.champ,championMembers:tm?(tm.members||[]).slice():[],previous:'',previousMembers:[],started:t.since||'Histórico anterior',ended:'',lostTo:'',legacy:true}); } });
-  o.teams.forEach(t => { t.brand = t.brand || 'Raw'; t.members = t.members || []; });
-  o.factions.forEach(f => { f.brand = f.brand || 'Raw'; });
-  o.shows.forEach(s => { s.brands = s.brands || [s.brand || 'Raw']; s.matches = (s.matches || []).map(m => typeof m == 'string' ? {t:m,title:'',result:'',notes:'',participants:[],outcomes:{},division:'Masculino',matchType:'Single'} : ({...m,result:m.result||'',notes:m.notes||'',participants:m.participants||[],outcomes:m.outcomes||{},division:m.division||'Masculino',matchType:m.matchType||'Single'})); s.notes=s.notes||''; });
+  o.teams.forEach(t => { t.brand = t.brand || BR3[0]; t.members = t.members || []; });
+  o.factions.forEach(f => { f.brand = f.brand || BR3[0]; });
+  o.shows.forEach(s => { s.brands = s.brands || [s.brand || BR3[0]]; s.matches = (s.matches || []).map(m => typeof m == 'string' ? {t:m,title:'',result:'',notes:'',participants:[],outcomes:{},division:'Masculino',matchType:'Single'} : ({...m,result:m.result||'',notes:m.notes||'',participants:m.participants||[],outcomes:m.outcomes||{},division:m.division||'Masculino',matchType:m.matchType||'Single'})); s.notes=s.notes||''; });
   o.feuds.forEach(f => { f.story = f.story || ''; f.goal = f.goal || ''; });
   return o;
 }
@@ -576,6 +637,7 @@ function updSaveWarn() {
   }
 }
 const save = () => {
+  try { heatRecalcAll(); } catch (e) { console.error('heat', e); }
   try { localStorage.setItem(KEY, JSON.stringify(S)); if (SAVE_ERR) { SAVE_ERR = false; updSaveWarn(); } autoSnap(); }
   catch (e) { SAVE_ERR = true; updSaveWarn(); }
   schedulePush();
@@ -720,7 +782,7 @@ function weightedOrder(items,wfn){return items.map(x=>({x,k:-Math.log(Math.rando
 function setMatchStars(showId,idx,val){const m=S.shows.find(s=>s.id==showId).matches[idx];if(val==='')delete m.stars;else m.stars=Math.max(0,Math.min(5,Math.round(+val*2)/2));save();draw();}
 
 /* ===== DATA DO UNIVERSO / UTILITÁRIOS DE DATA ===== */
-const WK={Raw:1,SmackDown:5,NXT:2}, DIAS=['dom','seg','ter','qua','qui','sex','sáb'];
+const DIAS=['dom','seg','ter','qua','qui','sex','sáb'];
 function dstr(d){return d.getFullYear()+'-'+String(d.getMonth()+1).padStart(2,'0')+'-'+String(d.getDate()).padStart(2,'0');}
 function pd(x){const [y,m,d]=x.split('-').map(Number);return new Date(y,m-1,d);}
 function addDays(x,n){const d=pd(x);d.setDate(d.getDate()+n);return dstr(d);}
@@ -731,10 +793,10 @@ function universeDate(){const done=S.shows.filter(s=>s.completed&&s.date).map(s=
 
 /* ===== CALENDÁRIO: shows semanais avançam +7 dias automaticamente ===== */
 function lastWeekly(b){const l=S.shows.filter(s=>s.type==='Show semanal'&&s.brand===b&&s.date).map(s=>s.date).sort();return l.length?l[l.length-1]:'';}
-function nextWeekly(b){const l=lastWeekly(b);if(l)return {date:addDays(l,7),auto:true,last:l};const d=new Date();d.setDate(d.getDate()+((WK[b]-d.getDay()+7)%7));return {date:dstr(d),auto:false,last:''};}
+function nextWeekly(b){const l=lastWeekly(b);if(l)return {date:addDays(l,7),auto:true,last:l};const d=new Date();d.setDate(d.getDate()+(((WK[b]==null?3:WK[b])-d.getDay()+7)%7));return {date:dstr(d),auto:false,last:''};}
 function createWeekly(b,manual){const date=manual||nextWeekly(b).date;if(S.shows.some(s=>s.type==='Show semanal'&&s.brand===b&&s.date===date)){alert(b+' já tem show semanal em '+fmtBR(date)+'.');return false;}S.shows.push({id:uid(),name:b,type:'Show semanal',brand:b,brands:[b],date,matches:[],notes:'',completed:false});return true;}
 function addWeeklyOne(b){const el=$('wk'+b);if(createWeekly(b,el&&el.value)){save();draw();}}
-function addWeeklyPack(){let ok=false;['Raw','SmackDown','NXT'].forEach(b=>{const el=$('wk'+b);if(createWeekly(b,el&&el.value))ok=true;});if(ok){save();draw();}}
+function addWeeklyPack(){let ok=false;BR3.forEach(b=>{const el=$('wk'+b);if(createWeekly(b,el&&el.value))ok=true;});if(ok){save();draw();}}
 
 /* ===== DESEMPENHO (usado no downgrade e na revisão da NXT) ===== */
 function champIds(){const ids=new Set();S.titles.forEach(t=>{if(!t.champ)return;ids.add(t.champ);const tm=S.teams.find(x=>x.id===t.champ);if(tm)(tm.members||[]).forEach(m=>ids.add(m));});return ids;}
@@ -781,7 +843,7 @@ function buildBooking(r,bump){
   let head,why;
   if(r.brand==='Free Agency'){
     tier==='reduzido'?(head='Sem contrato · baixa demanda',why='Popularidade e estrelas abaixo da média do elenco.'):(head='Sem contrato · bom candidato à contratação',why='Estatísticas acima ou na média do elenco: vale contratar.');
-    plan.push('Contratar para '+(r.division==='Feminino'?'Raw ou SmackDown':'Raw, SmackDown ou NXT')+' conforme a vaga e iniciar com 2–3 vitórias em TV para recuperar o momentum.');
+    plan.push('Contratar para '+BR3.join(', ')+' conforme a vaga e iniciar com 2–3 vitórias em TV para recuperar o momentum.');
   }else if(tier==='forte'){
     head='Destaque · booking de topo de card';
     why='Popularidade '+Math.round(pop)+'% (média do elenco '+Math.round(av.pop)+'%), '+starLine(r.id).replace('★ ','')+' estrelas'+(held.length?' e campeão atual':'')+'. Está com momentum.';
@@ -1064,7 +1126,7 @@ function resolveButtons(f){
 }
 function pushLabel(id){if(hasPushBonus(id))return 'Push ativo (×1.5 até próximo PPV)';const p=popularity(id);return p>=80?'Push forte':p>=60?'Candidato a Main Event':p>=40?'Construir momentum':'Reabilitar / reconstruir';}
 function titleHistoryMarkup(id){const ts=S.titles.filter(t=>(t.history||[]).some(h=>historyHas(h,'champion',id)));return ts.length?ts.map(t=>{const hs=(t.history||[]).filter(h=>historyHas(h,'champion',id));return `<div class="rw"><span class="t">${esc(t.name)}</span><span class="sp"></span>${tag(hs.length+' reinado(s)','face')}</div>`}).join(''):em('Ainda não há reinados registrados para este wrestler.');}
-function brandsFor(s){return s.brands&&s.brands.length?s.brands:[s.brand||'Raw'];}
+function brandsFor(s){return s.brands&&s.brands.length?s.brands:[s.brand||BR3[0]];}
 function monthYear(v=new Date()){const d=v instanceof Date?v:new Date(v+'T12:00:00');return Number.isNaN(d.getTime())?'Data não definida':MS[d.getMonth()]+' '+d.getFullYear();}
 function assignChampion(t,v,date){if(!t||t.champ===v)return;t.history=t.history||[];const previous=t.champ||'';if(previous){const open=[...t.history].reverse().find(h=>h.champion===previous&&!h.ended);if(open){open.ended=monthYear(date);open.lostTo=v||'';open.daysHeld=Math.max(0,Math.round((new Date((date||new Date().toISOString().slice(0,10))+'T12:00:00')-new Date((open.startDate||t.since||date||new Date().toISOString().slice(0,10))+'T12:00:00'))/86400000));}}if(previous||v)t.history.push({champion:v||'',championMembers:(S.teams.find(tm=>tm.id===v)?.members||[]).slice(),previous,previousMembers:(S.teams.find(tm=>tm.id===previous)?.members||[]).slice(),started:monthYear(date),startDate:date||new Date().toISOString().slice(0,10),ended:'',lostTo:'',defenses:0});t.champ=v;t.rank=(t.rank||[]).filter(x=>x!==v);if(v){t.since=monthYear(date);t.reigns=(t.reigns||0)+1;t.defs=0;}else t.since='';}
 const TL=['A','B','C','D','E','F'];
@@ -1257,7 +1319,7 @@ function gResults(q){
 
 /* ===== v2.1: progresso/timeline de rivalidade + arquivo de shows ===== */
 function feudIds(f){return feudGroups(f).flat();}
-function feudStale(f){if((f.status&&f.status!=='Ativa')||(f.progress||0)>=100)return 0;const last=f.touched||((f.timeline||[]).map(x=>x.date).sort().pop())||'';if(!last)return 0;const d=dayDiff(universeDate(),last);return d>=28?d:0;}
+function feudStale(f){if((f.status&&f.status!=='Ativa')||(f.progress||0)>=100)return 0;if(f.ultimoAvancoSemana!=null){const i=heatInfo(f);return i.parada?i.semanasParada*7:0;}const last=f.touched||((f.timeline||[]).map(x=>x.date).sort().pop())||'';if(!last)return 0;const d=dayDiff(universeDate(),last);return d>=28?d:0;}
 function feudProgressHtml(f){
   const pr=f.progress||0,st=feudStale(f),tl=(f.timeline||[]).slice().sort((a,b)=>(a.date||'').localeCompare(b.date||''));
   const chips=[[0,'Início'],[25,'25%'],[50,'50%'],[75,'75%'],[100,'Final']].map(([v,l])=>`<button class="fm-chip ${pr===v?'on':''}" onclick="feudProgress('${f.id}',${v})">${l}</button>`).join('');
@@ -1267,7 +1329,7 @@ function feudProgressHtml(f){
   ${tl.length?`<div class="tl">${tl.map(e=>`<div class="te"><span class="m">${e.date?fmtBR(e.date):'sem data'}</span> <button class="x" style="float:right" onclick="feudTlDel('${f.id}','${e.id}')">✕</button><div>${esc(e.text)}</div></div>`).join('')}</div>`:'<div class="m" style="margin:6px 0">Nenhum momento registrado ainda.</div>'}
   <div class="row" style="gap:6px;flex-wrap:wrap"><input type="date" id="tlD${f.id}" value="${universeDate()}"><input class="f" id="tlT${f.id}" style="flex:1;min-width:160px" placeholder="Ex.: promo de ataque nos bastidores"><button class="add" onclick="feudTlAdd('${f.id}')">+ Momento</button><button class="add" onclick="feudTlSync('${f.id}')" title="Adiciona as lutas já realizadas entre estes lutadores">↻ Importar lutas</button></div></div>`;}
 function feudTouch(f){f.touched=universeDate();}
-function feudProgress(id,v){const f=S.feuds.find(x=>x.id==id);if(!f)return;f.progress=v;delete f.steps;feudTouch(f);(f.timeline=f.timeline||[]).push({id:uid(),date:universeDate(),text:'Progresso → '+(v>=100?'Final':v===0?'Início':v+'%')});save();draw();}
+function feudProgress(id,v){const f=S.feuds.find(x=>x.id==id);if(!f)return;const antes=Object.assign({},slStepsOf(f));f.progress=v;delete f.steps;heatStepsDiff(f,antes);feudTouch(f);(f.timeline=f.timeline||[]).push({id:uid(),date:universeDate(),text:'Progresso → '+(v>=100?'Final':v===0?'Início':v+'%')});save();draw();}
 function feudTlAdd(id){const f=S.feuds.find(x=>x.id==id),t=$('tlT'+id),d=$('tlD'+id);if(!f||!t||!t.value.trim())return;(f.timeline=f.timeline||[]).push({id:uid(),date:d&&d.value||universeDate(),text:t.value.trim()});feudTouch(f);save();draw();}
 function feudTlDel(id,eid){const f=S.feuds.find(x=>x.id==id);if(!f)return;f.timeline=(f.timeline||[]).filter(e=>e.id!==eid);save();draw();}
 function feudTlSync(id){const f=S.feuds.find(x=>x.id==id);if(!f)return;const ids=feudIds(f);if(ids.length<2)return;f.timeline=f.timeline||[];let n=0;
@@ -1432,6 +1494,31 @@ Facção|Faction
 Facções|Factions
 BUSCA|SEARCH
 Busca|Search
+Parada|Stalled
+Fria|Cold
+Morna|Warm
+Quente|Hot
+Pegando fogo|On fire
+Ordenar|Sort
+Padrão|Default
+Heat (maior primeiro)|Heat (highest first)
+HEAT|HEAT
+Sem mudanças de heat ainda.|No heat changes yet.
+Semana sem avanço|Week without progress
+Luta bem avaliada|Well-rated match
+Luta mal avaliada|Poorly rated match
+Ajuste manual|Manual adjustment
+Etapa:|Step:
+⏸ RIVALIDADES PARADAS · PRÓXIMA ETAPA SUGERIDA|⏸ STALLED FEUDS · SUGGESTED NEXT STEP
+Todas as etapas já foram marcadas.|All steps are already done.
+Editar brands|Edit brands
+EDITAR BRANDS|EDIT BRANDS
+Adicione, renomeie, recolora, reordene ou remova as brands do seu universo.|Add, rename, recolor, reorder or remove the brands of your universe.
+＋ NOVA BRAND|＋ NEW BRAND
+ADICIONAR BRAND|ADD BRAND
+Principal|Main
+Desenvolvimento|Development
+Dia do show semanal|Weekly show day
 Rivalidades & Histórias|Feuds & Stories
 RIVALIDADES & HISTÓRIAS|FEUDS & STORIES
 Crie, importe e gerencie rivalidades e sagas do seu universo!|Create, import and manage feuds and sagas of your universe!
@@ -2637,11 +2724,9 @@ let HOMEDIV='Masculino';
 function setHomeDiv(d){HOMEDIV=d;draw();}
 const MESES=['Janeiro','Fevereiro','Março','Abril','Maio','Junho','Julho','Agosto','Setembro','Outubro','Novembro','Dezembro'];
 function weekLabel(d){if(!d)return '';const p=d.split('-');const day=+p[2];return 'Semana '+Math.min(5,Math.ceil(day/7))+' · '+MESES[+p[1]-1]+' '+p[0];}
-const HBC={Raw:'#e11d2e',SmackDown:'#2a7bf0',NXT:'#d9a81e','Free Agency':'#9b5de5'};
 function artOf(b){return ((S.brandArt||{})[b])||{};}
 function wordmark(b,sm){const c=HBC[b]||'#aaa';const lg=artOf(b).logo;if(lg)return `<img class="wmimg${sm?' sm':''}" src="${esc(lg)}" alt="${esc(b)}" onerror="this.outerHTML='${esc(b)}'">`;const t=b==='Free Agency'?'FREE AGENCY':b==='SmackDown'?'SMACKDOWN':b.toUpperCase();return `<span class="wm wm-${b.replace(/\s/g,'')}${sm?' sm':''}" style="--c:${c}">${t}</span>`;}
 const BRTAB=['all','roster','titles','feuds','shows','calendar','teams','push','summary','year','downgrade','nxtcut','ranking'];
-const BRTAG={Raw:'A marca vermelha está pronta para mais uma semana de ação!',SmackDown:'Prepare-se para uma noite inesquecível!',NXT:'A próxima geração está pronta para brilhar!'};
 const WDAY=['Domingo','Segunda-feira','Terça-feira','Quarta-feira','Quinta-feira','Sexta-feira','Sábado'];
 function wdayLabel(d){if(!d)return 'Sem data';const x=new Date(d+'T12:00:00');return WDAY[x.getDay()]+' · '+fmtBR(d);}
 function brandSide(){
@@ -2650,9 +2735,9 @@ function brandSide(){
   return `<div class="slogo bl" onclick="go('landing')" title="Voltar à Home geral"><div class="slt">${wordmark(B)}</div></div>
   ${it('all','⌂','Início')}${it('feuds','🔥','Rivalidades & Histórias')}${it('titles','🏆','Campeonatos')}${it('roster','👥','Roster')}${it('shows','🎟','Shows e PPV')}${it('calendar','🗓','Calendário')}${it('teams','🤝','Tag Teams')}${it('year','🕓','Histórico')}
   ${it('ranking','📊','Ranking')}
-  <hr>${it('push','📈','Push pós-PPV')}${it('summary','📋','Resumo')}${B==='NXT'?it('nxtcut','✂','Revisão da NXT'):it('downgrade','⬇','Downgrade → NXT')}
+  <hr>${it('push','📈','Push pós-PPV')}${it('summary','📋','Resumo')}${isDev(B)?it('nxtcut','✂','Revisão da '+B):(devName()?it('downgrade','⬇','Downgrade → '+devName()):'')}
   <hr><button class="si" onclick="go('landing')"><span class="sic">↩</span><span>Todas as brands</span></button><button class="si" onclick="go('search')"><span class="sic">🔍</span><span>Busca</span></button><button class="si ${tab==='account'?'on':''}" onclick="go('account')"><span class="sic">⚙</span><span>Configurações</span></button>
-  <div class="sfoot"><div class="brand-mark">U<span>W</span></div><div>UNIVERSE DESK<br><small>v6.7</small></div></div>`;
+  <div class="sfoot"><div class="brand-mark">U<span>W</span></div><div>UNIVERSE DESK<br><small>v7.1</small></div></div>`;
 }
 function sideHtml(){
   if(B!=='Free Agency'&&BRTAB.includes(tab))return brandSide();
@@ -2661,17 +2746,17 @@ function sideHtml(){
   const br=(b,l)=>`<button class="si ${inBrand&&B===b?'on':''}" onclick="sb('${b}')"><span class="sic wide">${wordmark(b,1)}</span></button>`;
   return `<div class="slogo" onclick="go('landing')"><div class="brand-mark">U<span>W</span></div><div class="slt">UNIVERSE<br>DESK</div></div>
   ${it(tab==='landing',"go('landing')",'⌂','Início')}${it(tab==='globalRoster',"go('globalRoster')",'👥','Roster')}${it(tab==='globalChampions',"go('globalChampions')",'🏆','Campeões')}${it(tab==='popularity',"go('popularity')",'★','Popularidade')}${it(B==='Free Agency'&&inBrand,"sb('Free Agency')",'▲','Free Agency')}
-  <hr>${br('Raw','RAW')}${br('SmackDown','SMACK')}${br('NXT','NXT')}
-  <hr>${it(tab==='year',`openTab(B==='Free Agency'?'Raw':B,'year')`,'🕓','Histórico')}${it(tab==='search',"go('search')",'🔍','Busca')}${it(tab==='stories',"go('stories')",'📖','Rivalidades & Histórias')}${it(tab==='bk',"go('bk')",'💾','Backup')}${it(tab==='account',"go('account')",'⚙','Configurações')}
+  <hr>${BR3.map(b=>br(b,b)).join('')}<button class="si" onclick="go('brands')"><span class="sic">✎</span><span>Editar brands</span></button>
+  <hr>${it(tab==='year',`openTab(B==='Free Agency'?BR3[0]:B,'year')`,'🕓','Histórico')}${it(tab==='search',"go('search')",'🔍','Busca')}${it(tab==='stories',"go('stories')",'📖','Rivalidades & Histórias')}${it(tab==='bk',"go('bk')",'💾','Backup')}${it(tab==='account',"go('account')",'⚙','Configurações')}
   <button class="si" onclick="setLang('${LANG==='en'?'pt':'en'}')"><span class="sic">🌐</span><span>${LANG==='en'?'Português':'English'}</span></button>
-  <div class="sfoot"><div class="brand-mark">U<span>W</span></div><div>UNIVERSE DESK<br><small>v6.7</small></div></div>`;
+  <div class="sfoot"><div class="brand-mark">U<span>W</span></div><div>UNIVERSE DESK<br><small>v7.1</small></div></div>`;
 }
 function homePanel(title,icon,body,foot,cls){return `<section class="hp ${cls||''}"><div class="hph"><span class="hic">${icon}</span>${title}</div><div class="hpb">${body}</div>${foot?`<div class="hpf">${foot}</div>`:''}</section>`;}
 function himg(r,cls){const n=r?r.name:'';return `<div class="${cls||'hav'}">${esc(initials(n))}${r&&r.photo?`<img src="${esc(r.photo)}" alt="" onerror="this.style.display='none'">`:''}</div>`;}
 function cardBadge(r){const c=r.card||'Roster',l=c.toLowerCase();const k=/top|upper/.test(l)?'pu':/main/.test(l)?'bl':/mid/.test(l)?'gr':'gy';return `<span class="hbd ${k}">${esc(c)}</span>`;}
 function homeDash(){
   const ud=universeDate();
-  const tiles=['Raw','SmackDown','NXT','Free Agency'].map(b=>`<button class="hlogo ${B===b?'on':''}" style="--c:${HBC[b]}" onclick="sb('${b}')">${wordmark(b)}</button>`).join('')+`<button class="hlogo other" onclick="go('globalRoster')"><span class="wm" style="--c:#8b93a5">OUTRAS</span></button>`;
+  const tiles=BRS.map(b=>`<button class="hlogo ${B===b?'on':''}" style="--c:${HBC[b]}" onclick="sb('${b}')">${wordmark(b)}</button>`).join('')+`<button class="hlogo other" onclick="go('globalRoster')"><span class="wm" style="--c:#8b93a5">OUTRAS</span></button>`;
   /* destaque */
   const af=S.feuds.filter(f=>!feudEnded(f)&&f.status!=='Pausada').sort((x,y)=>((y.hasTitle?30:0)+(y.progress||0))-((x.hasTitle?30:0)+(x.progress||0)));
   const hf=af[0];let hero;
@@ -2682,7 +2767,7 @@ function homeDash(){
   const ch=S.titles.filter(t=>t.champ).sort((x,y)=>BRS.indexOf(x.brand)-BRS.indexOf(y.brand)).slice(0,5);
   const champs=ch.length?ch.map(t=>`<div class="hrow"><span class="belt" style="--c:${HBC[t.brand]||'#c9a227'}">${beltHtml(t,'sm')}</span>${himg(person(t.champ),'hav')}<div style="min-width:0"><div class="hrt">${esc(t.name)}</div><div class="m">${esc(nm(t.champ))}</div></div></div>`).join(''):em('Nenhum campeão registrado.');
   /* push */
-  const sug=['Raw','SmackDown','NXT'].flatMap(b=>heroPick(b).slice(0,2).map(x=>({...x,b}))).sort((x,y)=>y.sc-x.sc).slice(0,3);
+  const sug=BR3.flatMap(b=>heroPick(b).slice(0,2).map(x=>({...x,b}))).sort((x,y)=>y.sc-x.sc).slice(0,3);
   const sugH=sug.length?sug.map(({r,bk})=>`<div class="hrow" style="cursor:pointer" onclick="openWrestler('${r.id}')">${himg(r,'hav')}<div style="min-width:0;flex:1"><div class="hrt">${esc(r.name)}</div><div class="m clamp2">${esc(bk.why||bk.head)}</div></div>${cardBadge(r)}</div>`).join(''):em('Cadastre lutadores para ver sugestões.');
   /* ranking */
   const rk=S.roster.filter(r=>r.role==='Lutador'&&(r.division||'Masculino')===HOMEDIV).sort((x,y)=>popularity(y.id)-popularity(x.id)||x.name.localeCompare(y.name)).slice(0,5);
@@ -2866,7 +2951,7 @@ function kindTag(k){
   return ({lutador:'1v1',multi:'Triple/Four Singles',tag:'Tag Team', 'multi-tag':'Triple/Four Tags', faction:'Facção'})[k]||k;
 }
 function addShow(){const type=$('st').value;const n=$('sn').value.trim()||(type==='Show semanal'?B:'');if(!n)return;const brands=type==='PPV'?Array.from(document.querySelectorAll('[name="ppvbrand"]:checked')).map(x=>x.value):[B];if(type==='PPV'&&!brands.length){alert('Selecione pelo menos uma brand.');return;}const date=$('sd').value||(type==='Show semanal'?nextWeekly(B).date:'');S.shows.push({id:uid(),name:n,type,brand:brands[0],brands,date,matches:[],notes:'',completed:false});save();draw();}
-function createRumble(){const date=$('rumbleDate').value;if(S.shows.some(s=>s.name==='Royal Rumble'&&s.date===date)){alert('Já existe um Royal Rumble nessa data.');return;}S.shows.push({id:uid(),name:'Royal Rumble',type:'PPV',brand:'Raw',brands:['Raw','SmackDown','NXT'],date,matches:[],notes:'Vencedores recebem uma oportunidade pelo título na WrestleMania.',completed:false,rumble:true});save();draw();}
+function createRumble(){const date=$('rumbleDate').value;if(S.shows.some(s=>s.name==='Royal Rumble'&&s.date===date)){alert('Já existe um Royal Rumble nessa data.');return;}S.shows.push({id:uid(),name:'Royal Rumble',type:'PPV',brand:BR3[0],brands:BR3.slice(),date,matches:[],notes:'Vencedores recebem uma oportunidade pelo título na WrestleMania.',completed:false,rumble:true});save();draw();}
 function addMatch(id){const s=S.shows.find(x=>x.id===id),type=$('type'+id)?.value||'Single',division=$('div'+id)?.value||'Masculino',count=s.name==='Royal Rumble'?30:type==='Promo'?Math.max(1,Math.min(3,parseInt($('cnt'+id)?.value||2))):Math.max(2,Math.min(10,parseInt($('cnt'+id)?.value||2))),participants=[];if(type==='Tag Team'&&s.name!=='Royal Rumble'&&$('tg'+id+'_0_0')){const nT=Math.max(2,Math.min(6,parseInt($('nt'+id)?.value||2))),per=Math.max(1,Math.min(4,parseInt($('per'+id)?.value||2))),groups=[];for(let g=0;g<nT;g++){const mem=[];for(let k=0;k<per;k++){const v=$('tg'+id+'_'+g+'_'+k)?.value;if(v)mem.push(v);}groups.push(mem);}const flat=groups.flat();if(groups.some(g=>g.length!==per)||new Set(flat).size!==flat.length){alert('Preencha todos os lutadores de cada grupo, sem repetir ninguém.');return;}s.matches.push({t:groups.map(g=>g.map(nm).join(' & ')).join(' vs '),title:$('mt'+id).value||'',result:'',notes:'',participants:flat,groups,outcomes:{},division,matchType:type});save();draw();return;}for(let i=0;i<count;i++){const v=$('mp'+id+'_'+i)?.value;if(v&&!participants.includes(v))participants.push(v);}if(participants.length!==count){alert('Selecione '+count+' wrestlers diferentes para esta luta.');return;}if(type==='Royal Rumble'&&participants.length!==30){alert('Royal Rumble exige 30 participantes.');return;}s.matches.push({t:participants.map(nm).join(type==='Promo'?' · ':' vs '),title:type==='Promo'?'':($('mt'+id).value||''),result:'',notes:'',participants,outcomes:{},division,matchType:type});save();draw();}
 function delMatch(id,i){S.shows.find(x=>x.id==id).matches.splice(i,1);save();draw();}
 function matchEdit(id,i,f,v){const m=S.shows.find(x=>x.id==id).matches[i];if(m){m[f]=v;save();}}
@@ -3110,7 +3195,7 @@ const V = {
          <div class="m">${t.members.map(nm).join(' & ') || 'sem membros'}</div>
          <div class="row" style="margin-top:5px">${S.titles.filter(x=>x.champ==t.id).map(x=>tag('🏆 '+x.name,'face')).join('')}${t.manager?tag('🎩 '+nm(t.manager)):''}</div>`,
         `<div class="g">
-          ${fld('Nome',`<input value="${esc(t.name)}" onchange="st(${k},'name',this.value,1)">`)}${fld('Brand da equipe',sel(BRS,t.brand||'Raw',`onchange="st(${k},'brand',this.value,1)"`))}
+          ${fld('Nome',`<input value="${esc(t.name)}" onchange="st(${k},'name',this.value,1)">`)}${fld('Brand da equipe',sel(BRS,t.brand||BR3[0],`onchange="st(${k},'brand',this.value,1)"`))}
           ${fld('Status',sel(['Ativo','Lesionado','Dissolvido'],t.status,`onchange="st(${k},'status',this.value,1)"`))}
           ${fld('Desde quando',`<input value="${esc(t.since)}" onchange="st(${k},'since',this.value)">`)}
           ${fld('Manager',`<select onchange="st(${k},'manager',this.value,1)">${po(mgrs(),t.manager,'Sem manager')}</select>`)}
@@ -3132,7 +3217,7 @@ const V = {
         `<div class="row"><span class="t">${esc(f.name)}</span><span class="sp"></span>${tag(f.status, f.status=='Ativa'?'face':'')}</div>
          <div class="m">${f.tipo} · ${mem.map(r => esc(r.name)).join(', ') || 'sem membros'}</div>`,
         `<div class="g">
-          ${fld('Nome',`<input value="${esc(f.name)}" onchange="st(${k},'name',this.value,1)">`)}${fld('Brand da facção',sel(BRS,f.brand||'Raw',`onchange="st(${k},'brand',this.value,1)"`))}
+          ${fld('Nome',`<input value="${esc(f.name)}" onchange="st(${k},'name',this.value,1)">`)}${fld('Brand da facção',sel(BRS,f.brand||BR3[0],`onchange="st(${k},'brand',this.value,1)"`))}
           ${fld('Tipo',sel(['Stable','Aliança'],f.tipo,`onchange="st(${k},'tipo',this.value)"`))}
           ${fld('Status',sel(['Ativa','Em formação','Dissolvida'],f.status,`onchange="st(${k},'status',this.value,1)"`))}
           ${fld('Desde quando',`<input value="${esc(f.since)}" onchange="st(${k},'since',this.value)">`)}
@@ -3176,7 +3261,7 @@ const V = {
   shows() {
     const l=S.shows.filter(s=>brandsFor(s).includes(B)&&!s.archived);
     return `<div class="card"><div class="sh">CALENDÁRIO & EVENTOS</div><div class="g">${fld('Nome do show / PPV',`<input class="f" id="sn" placeholder="Ex.: Backlash">`)}${fld('Tipo',`<select id="st" onchange="document.getElementById('ppvBrands').style.display=this.value==='PPV'?'grid':'none'"><option>Show semanal</option><option>PPV</option></select>`)}${fld('Data (opcional no show semanal)',`<input id="sd" type="date">`)}</div><div class="m" style="margin-top:6px">Show semanal sem data: usa automaticamente a mesma data da semana seguinte ao último show dessa brand (${esc(B)}: ${nextWeekly(B).date?fmtBR(nextWeekly(B).date)+' ('+dow(nextWeekly(B).date)+')':'—'}). Se você escolher uma data, ela vale e as próximas contam a partir dela.</div><div id="ppvBrands" class="g" style="display:none;margin-top:10px">${fld('Brands participantes',BRS.slice(0,3).map(b=>`<label><input type="checkbox" name="ppvbrand" value="${b}" ${b===B?'checked':''}> ${b}</label>`).join(''))}</div><button class="add" style="margin-top:10px" onclick="addShow()">Criar evento / card</button></div>
-    <div class="card"><div class="sh">SHOWS SEMANAIS · DATAS AUTOMÁTICAS</div><div class="m" style="margin-bottom:10px">O próximo show de cada brand cai sempre 1 semana depois do último. Só preencha a data (calendário) se quiser uma data diferente.</div>${['Raw','SmackDown','NXT'].map(b=>{const n=nextWeekly(b);return `<div class="row" style="margin-bottom:8px;flex-wrap:wrap"><div style="min-width:170px"><div class="t">${b}</div><div class="m">${n.last?'Último: '+fmtBR(n.last)+' ('+dow(n.last)+') · ':'Sem show ainda · '}${n.auto?'Próximo automático':'Sugestão'}: ${fmtBR(n.date)} (${dow(n.date)})</div></div><span class="sp"></span><input id="wk${b}" type="date" title="Data manual (opcional)"><button class="add" onclick="addWeeklyOne('${b}')">Criar próximo ${b}</button></div>`;}).join('')}<button class="add" style="margin-top:6px" onclick="addWeeklyPack()">Criar os três próximos (Raw · SmackDown · NXT)</button></div>
+    <div class="card"><div class="sh">SHOWS SEMANAIS · DATAS AUTOMÁTICAS</div><div class="m" style="margin-bottom:10px">O próximo show de cada brand cai sempre 1 semana depois do último. Só preencha a data (calendário) se quiser uma data diferente.</div>${BR3.map(b=>{const n=nextWeekly(b);return `<div class="row" style="margin-bottom:8px;flex-wrap:wrap"><div style="min-width:170px"><div class="t">${b}</div><div class="m">${n.last?'Último: '+fmtBR(n.last)+' ('+dow(n.last)+') · ':'Sem show ainda · '}${n.auto?'Próximo automático':'Sugestão'}: ${fmtBR(n.date)} (${dow(n.date)})</div></div><span class="sp"></span><input id="wk${b}" type="date" title="Data manual (opcional)"><button class="add" onclick="addWeeklyOne('${b}')">Criar próximo ${b}</button></div>`;}).join('')}<button class="add" style="margin-top:6px" onclick="addWeeklyPack()">Criar os próximos de todas as brands (${BR3.join(' · ')})</button></div>
     <div class="card"><div class="sh">ROYAL RUMBLE</div><div class="m">Cria o evento especial para as duas Rumbles (masculina e feminina), cada uma com 30 participantes; depois adicione cada luta selecionando a divisão correspondente. Os vencedores representam o desafiante da WrestleMania.</div><div class="row" style="margin-top:10px"><input id="rumbleDate" type="date"><button class="add" onclick="createRumble()">Criar Royal Rumble</button></div></div>
     <div class="card"><div class="sh">TIPOS DE LUTA</div><div class="row"><input id="newType" class="f" placeholder="Novo tipo de luta"><button class="add" onclick="addMatchType()">Adicionar tipo</button></div><div class="chips" style="margin-top:10px">${S.matchTypes.map(t=>`<span class="tag">${esc(t)} <button class="x" onclick="delMatchType(${JSON.stringify(t).replace(/"/g,'&quot;')})">×</button></span>`).join('')}</div></div>`+
     (l.length?`<div class="row" style="gap:8px;margin:4px 0 8px"><button class="add" onclick="minAllShows(true)">▾ Minimizar todos</button><button class="add" onclick="minAllShows(false)">▸ Expandir todos</button></div>`+l.sort((a,b)=>(a.date||'').localeCompare(b.date||'')).map(s=>`<div class="card" id="show-${s.id}"><div class="row"><div><div class="t">${esc(s.name)}</div><div class="m">${s.type}${s.date?' · '+fmtBR(s.date)+' ('+dow(s.date)+')':' · sem data'} · ${brandsFor(s).join(' / ')}</div></div><span class="sp"></span><input type="date" value="${s.date||''}" title="Alterar a data deste show" onchange="st('shows','${s.id}','date',this.value,1)" style="max-width:150px">${tag(s.completed?'Concluído':'Em booking',s.completed?'face':'')}${s.completed&&showAvg(s)?tag('Média do show: '+starAvgTxt(showAvg(s).avg)+' ('+showAvg(s).n+(showAvg(s).n===1?' luta':' lutas')+')','face'):''}<button class="add" type="button" onclick="toggleMinShow('${s.id}')" style="padding:6px 10px">${MINS.has(s.id)?'▸ Expandir':'▾ Minimizar'}</button><button class="x" onclick="del('shows','${s.id}')">✕</button></div>
@@ -3186,23 +3271,23 @@ const V = {
 
 
   downgrade() {
-    const pool=S.roster.filter(r=>r.role==='Lutador'&&r.status!=='Lesionado'&&['Raw','SmackDown'].includes(r.brand));
+    const pool=S.roster.filter(r=>r.role==='Lutador'&&r.status!=='Lesionado'&&BR3.includes(r.brand)&&!isDev(r.brand));
     const w=worstByDivision(pool,4);
-    const card=(c,top)=>`<div class="card" style="margin-top:8px;${top?'border-color:var(--ac)':''}"><div class="row">${avHtml(c.r,false)}<div style="flex:1;min-width:0"><div class="t">${esc(c.r.name)}</div><div class="m">${esc(c.r.brand)} · ${perfReason(c)}</div></div>${top?tag('SUGESTÃO','face'):''}<button class="add" onclick="openDowngrade('${c.r.id}')">Mandar para a NXT</button></div></div>`;
+    const card=(c,top)=>`<div class="card" style="margin-top:8px;${top?'border-color:var(--ac)':''}"><div class="row">${avHtml(c.r,false)}<div style="flex:1;min-width:0"><div class="t">${esc(c.r.name)}</div><div class="m">${esc(c.r.brand)} · ${perfReason(c)}</div></div>${top?tag('SUGESTÃO','face'):''}<button class="add" onclick="openDowngrade('${c.r.id}')">Mandar para a ${esc(devName())}</button></div></div>`;
     const sec=(d,lbl)=>`<div class="card"><div class="sh">${lbl}</div>${w[d].length?card(w[d][0],true)+(w[d].length>1?`<div class="m" style="margin:12px 0 0">Outros candidatos</div>`+w[d].slice(1).map(c=>card(c,false)).join(''):''):em('Nenhum candidato (campeões não entram na lista).')}</div>`;
     const mv=(S.moves||[]).filter(m=>m.kind==='down').slice(0,8);
-    return `<div class="card"><div class="sh">DOWNGRADE PARA A NXT</div><div class="m">Sugere 1 homem e 1 mulher de Raw/SmackDown com o pior desempenho: poucas vitórias, estrelas baixas nas lutas e popularidade baixa (35% popularidade · 35% estrelas · 30% vitórias). Campeões atuais e lesionados não entram. Wrestlers sem lutas avaliadas contam como nota neutra (3,0).</div></div>${sec('Masculino','HOMEM SUGERIDO')}${sec('Feminino','MULHER SUGERIDA')}${mv.length?`<div class="card"><div class="sh">ÚLTIMOS DOWNGRADES</div>${mv.map(m=>`<div class="rw"><span class="t">${esc(m.name)}</span><span class="sp"></span><span class="m">${esc(m.from)} → ${esc(m.to)} · ${fmtBR(m.date)}</span></div>`).join('')}</div>`:''}`;
+    return `<div class="card"><div class="sh">DOWNGRADE PARA A ${esc(devName()||'BRAND DE DESENVOLVIMENTO')}</div><div class="m">Sugere 1 homem e 1 mulher das brands principais com o pior desempenho: poucas vitórias, estrelas baixas nas lutas e popularidade baixa (35% popularidade · 35% estrelas · 30% vitórias). Campeões atuais e lesionados não entram. Wrestlers sem lutas avaliadas contam como nota neutra (3,0).</div></div>${sec('Masculino','HOMEM SUGERIDO')}${sec('Feminino','MULHER SUGERIDA')}${mv.length?`<div class="card"><div class="sh">ÚLTIMOS DOWNGRADES</div>${mv.map(m=>`<div class="rw"><span class="t">${esc(m.name)}</span><span class="sp"></span><span class="m">${esc(m.from)} → ${esc(m.to)} · ${fmtBR(m.date)}</span></div>`).join('')}</div>`:''}`;
   },
   nxtcut() {
     const st=nxtState();
-    const pool=S.roster.filter(r=>r.role==='Lutador'&&r.brand==='NXT'&&r.status!=='Lesionado');
+    const pool=S.roster.filter(r=>r.role==='Lutador'&&isDev(r.brand)&&(!isDev(B)||r.brand===B)&&r.status!=='Lesionado');
     const w=worstByDivision(pool,2);
     const kept=st.rv.kept||[];
     const card=(c)=>`<div class="card" style="margin-top:8px"><div class="row">${avHtml(c.r,false)}<div style="flex:1;min-width:0"><div class="t">${esc(c.r.name)}</div><div class="m">${perfReason(c)}</div></div><button class="add" onclick="moveBrand('${c.r.id}','Free Agency','cut')">Demitir</button><button class="add" onclick="keepNxt('${c.r.id}')">Manter</button></div></div>`;
     const sec=(d,lbl)=>{const l=w[d].filter(c=>!kept.includes(c.r.id));return `<div class="card"><div class="sh">${lbl}</div>${l.length?l.map(card).join(''):em('Nenhuma sugestão pendente.')}</div>`;};
     const status=st.isDue?`${tag('REVISÃO DISPONÍVEL','face')} <span class="m">desde ${fmtBR(st.due)} (data do universo: ${fmtBR(st.today)})</span>`:`<span class="m">Próxima revisão em <b>${fmtBR(st.due)}</b> (data do universo: ${fmtBR(st.today)}). Abaixo, uma prévia de como está o ranking agora.</span>`;
     const mv=(S.moves||[]).filter(m=>m.kind==='cut').slice(0,8);
-    return `<div class="card"><div class="sh">REVISÃO DA NXT · A CADA 6 MESES</div><div class="m" style="margin-bottom:8px">A cada 6 meses (pela data dos shows do universo) sugere dispensar os 2 piores homens e as 2 piores mulheres da NXT, pela pior combinação de popularidade, estrelas das lutas e vitórias. Campeões e lesionados ficam de fora. "Demitir" envia o lutador para a Free Agency.</div><div class="row" style="flex-wrap:wrap;gap:8px">${status}<span class="sp"></span><button class="add" onclick="finishNxtReview()">Concluir revisão (reinicia 6 meses)</button></div></div>${sec('Masculino','HOMENS · PIORES DA NXT')}${sec('Feminino','MULHERES · PIORES DA NXT')}${mv.length?`<div class="card"><div class="sh">ÚLTIMAS DEMISSÕES</div>${mv.map(m=>`<div class="rw"><span class="t">${esc(m.name)}</span><span class="sp"></span><span class="m">${esc(m.from)} → ${esc(m.to)} · ${fmtBR(m.date)}</span></div>`).join('')}</div>`:''}`;
+    return `<div class="card"><div class="sh">REVISÃO DA ${esc(B.toUpperCase())} · A CADA 6 MESES</div><div class="m" style="margin-bottom:8px">A cada 6 meses (pela data dos shows do universo) sugere dispensar os 2 piores homens e as 2 piores mulheres da ${esc(B)}, pela pior combinação de popularidade, estrelas das lutas e vitórias. Campeões e lesionados ficam de fora. "Demitir" envia o lutador para a Free Agency.</div><div class="row" style="flex-wrap:wrap;gap:8px">${status}<span class="sp"></span><button class="add" onclick="finishNxtReview()">Concluir revisão (reinicia 6 meses)</button></div></div>${sec('Masculino','HOMENS · PIORES DA ${esc(B.toUpperCase())}')}${sec('Feminino','MULHERES · PIORES DA ${esc(B.toUpperCase())}')}${mv.length?`<div class="card"><div class="sh">ÚLTIMAS DEMISSÕES</div>${mv.map(m=>`<div class="rw"><span class="t">${esc(m.name)}</span><span class="sp"></span><span class="m">${esc(m.from)} → ${esc(m.to)} · ${fmtBR(m.date)}</span></div>`).join('')}</div>`:''}`;
   },
   push() {
     const pb=S.pushBoard||{suggestions:{men:[],women:[],tagMen:[],tagWomen:[]},selected:{singles:[],tags:[]},activeBonus:{singles:[],tags:[]},pending:false};
@@ -3354,7 +3439,7 @@ function rankingHtml(){
   const cur=SECT.ranking;let l=lut(B);if(cur!=='Popularidade')l=l.filter(r=>(r.division||'Masculino')===(cur==='Masculino'?'Masculino':'Feminino'));
   l=l.slice().sort((a,b)=>popularity(b.id)-popularity(a.id)||a.name.localeCompare(b.name)).slice(0,10);
   const left=l.length?l.map((r,i)=>`<div class="hrow slim" style="cursor:pointer" onclick="openWrestler('${r.id}')"><b class="hrn">${i+1}</b>${himg(r,'hav sm')}<div class="hrt" style="flex:1;min-width:0">${esc(r.name)}</div>${chgChip(r.id)}<b>${Math.round(popularity(r.id))}%</b></div>`).join(''):em('Sem lutadores.');
-  const top5=['Raw','SmackDown','NXT'].map(b=>{const t=lut(b).slice().sort((x,y)=>popularity(y.id)-popularity(x.id)).slice(0,3);return `<div class="t5"><div class="t5w">${wordmark(b,1)}</div><div class="m">${t.map((r,i)=>(i+1)+' '+esc(r.name)).join('<br>')||'—'}</div></div>`;}).join('');
+  const top5=BR3.map(b=>{const t=lut(b).slice().sort((x,y)=>popularity(y.id)-popularity(x.id)).slice(0,3);return `<div class="t5"><div class="t5w">${wordmark(b,1)}</div><div class="m">${t.map((r,i)=>(i+1)+' '+esc(r.name)).join('<br>')||'—'}</div></div>`;}).join('');
   return secHead('RANKING')+secTabs('ranking',['Popularidade','Masculino','Feminino'])+`<div class="rkgrid"><div class="hp"><div class="hph">RANKING · ${esc(B.toUpperCase())}</div><div class="hpb">${left}</div></div><div class="hp"><div class="hph">TOP 5 POR BRAND</div><div class="hpb">${top5}</div></div></div><div style="text-align:right;margin-top:8px"><a class="lk" onclick="go('popularity')">Ver ranking completo (todas as brands) →</a></div>`;
 }
 (function(){const wrap=(k,top)=>{const o=V[k];V[k]=function(){return top()+o.apply(V,arguments);};};
@@ -3495,19 +3580,19 @@ function openDowngrade(id){
   const r=S.roster.find(x=>x.id===id);if(!r)return;
   const bk=ensureBooking(r),v=starVal(id);
   modalShell(`<div class="dgh"><span>DOWNGRADE</span><button class="dgx" onclick="closeModal()">✕</button></div>
-  <div class="dgs">Envie um superastro do seu elenco principal para a NXT.</div>
+  <div class="dgs">Envie um superastro do seu elenco principal para a ${esc(devName())}.</div>
   <div class="dgc">${himg(r,'dgp')}<div class="dgi"><div class="dgn">${esc(r.name)}</div><div class="dgst">${v!=null?esc(starTxt(Math.round(v*2)/2)):'Sem notas'}</div>
     <div class="dgr"><span>CATEGORIA</span><b>${esc(r.card||'—')}</b></div><div class="dgr"><span>RENOVAÇÃO</span><b>${bk&&bk.next?esc(fmtBR(bk.next)):'—'}</b></div><div class="dgr"><span>STATUS</span><b class="ok">${esc(r.status||'Ativo')}</b></div></div></div>
   <div class="dga">⌄</div>
-  <div class="dgt"><div class="dgwm">${wordmark('NXT')}</div><div class="dgd"><em>Após o downgrade</em>, ${esc(r.name)} estará disponível para atuar na NXT.</div></div>
-  <button class="btn-gold" onclick="moveBrand('${id}','NXT','down',1);closeModal()">✔ CONFIRMAR DOWNGRADE</button><button class="btn-cancel" onclick="closeModal()">CANCELAR</button>`);
+  <div class="dgt"><div class="dgwm">${wordmark(devName())}</div><div class="dgd"><em>Após o downgrade</em>, ${esc(r.name)} estará disponível para atuar na ${esc(devName())}.</div></div>
+  <button class="btn-gold" onclick="moveBrand('${id}','${devName()}','down',1);closeModal()">✔ CONFIRMAR DOWNGRADE</button><button class="btn-cancel" onclick="closeModal()">CANCELAR</button>`);
 }
 function openHire(id){
   const r=S.roster.find(x=>x.id===id);if(!r)return;const v=starVal(id);
   modalShell(`<div class="dgh"><span>CONTRATAR</span><button class="dgx" onclick="closeModal()">✕</button></div>
   <div class="dgs">Escolha a brand que vai contratar este talento.</div>
   <div class="dgc">${himg(r,'dgp')}<div class="dgi"><div class="dgn">${esc(r.name)}</div><div class="dgst">${v!=null?esc(starTxt(Math.round(v*2)/2)):'Sem notas'}</div><div class="dgr"><span>CATEGORIA</span><b>${esc(r.card||'—')}</b></div><div class="dgr"><span>FUNÇÃO</span><b>${esc(r.role||'Lutador')}</b></div></div></div>
-  <div class="hirebr">${['Raw','SmackDown','NXT'].map(b=>`<button class="hlogo" style="--c:${HBC[b]}" onclick="moveBrand('${id}','${b}','hire',1);closeModal()">${wordmark(b)}</button>`).join('')}</div><button class="btn-cancel" onclick="closeModal()">CANCELAR</button>`);
+  <div class="hirebr">${BR3.map(b=>`<button class="hlogo" style="--c:${HBC[b]}" onclick="moveBrand('${id}','${b}','hire',1);closeModal()">${wordmark(b)}</button>`).join('')}</div><button class="btn-cancel" onclick="closeModal()">CANCELAR</button>`);
 }
 /* Roster Global */
 const GRS={b:'Todos',q:'',d:'',o:'pop'};
@@ -3521,7 +3606,7 @@ function groGrid(){const l=groList();return l.length?`<div class="grg">${l.map(r
 function groSearch(v){GRS.q=v;const e=document.getElementById('groGrid');if(e){e.innerHTML=groGrid();if(LANG==='en'){startTr();trAll();}}const c=document.getElementById('groCount');if(c)c.textContent=groList().length;}
 function topGlobalRoster(){
   const total=S.roster.filter(r=>r.role==='Lutador').length;
-  const tabs=['Todos','Raw','SmackDown','NXT','Free Agency'].map(b=>`<button class="${GRS.b===b?'on':''}" onclick="GRS.b='${b}';draw()">${b==='Todos'?'👥 Todos':b==='Free Agency'?'★ Independentes':wordmark(b,1)}</button>`).join('');
+  const tabs=['Todos'].concat(BRS).map(b=>`<button class="${GRS.b===b?'on':''}" onclick="GRS.b='${b}';draw()">${b==='Todos'?'👥 Todos':b==='Free Agency'?'★ Independentes':wordmark(b,1)}</button>`).join('');
   return `<section class="bhd"><h2 class="sech">ROSTER GLOBAL</h2><div class="shr"><div class="hdt">🌐 Seu Roster · <b>${total}</b> lutadores</div></div></section>
   <div class="htabs sect grt-tabs">${tabs}</div>
   <div class="grbar"><input class="f" type="search" autocomplete="off" placeholder="Buscar lutador..." value="${esc(GRS.q)}" oninput="groSearch(this.value)"><select onchange="GRS.d=this.value;draw()"><option value="">Filtrar: todos</option><option ${GRS.d==='Masculino'?'selected':''}>Masculino</option><option ${GRS.d==='Feminino'?'selected':''}>Feminino</option></select><select onchange="GRS.o=this.value;draw()"><option value="pop" ${GRS.o==='pop'?'selected':''}>Popularidade</option><option value="star" ${GRS.o==='star'?'selected':''}>Estrelas</option><option value="az" ${GRS.o==='az'?'selected':''}>A–Z</option></select></div>
@@ -3567,7 +3652,7 @@ function calRow(x){
 }
 function calForm(){
   const d=CAL.fd||universeDate();
-  return `<div class="card" id="calform"><div class="sh">＋ AGENDAR EVENTO</div><div class="calfg"><label>Tipo<select id="cft" onchange="calFT()"><option>Show semanal</option><option>PPV</option></select></label><label>Nome<input id="cfn" placeholder="${esc(B)} / nome do PPV"></label><label>Data<input type="date" id="cfd" value="${esc(d)}"></label><label>Local<input id="cfp" placeholder="Ex.: Orlando, FL"></label></div><div id="cfb" class="row" style="gap:12px;display:none;margin-top:8px"><span class="m">Brands do PPV:</span>${['Raw','SmackDown','NXT'].map(b=>`<label class="row" style="gap:4px"><input type="checkbox" name="cfbr" value="${b}" ${b===B?'checked':''}> ${b}</label>`).join('')}</div><div class="row" style="gap:8px;margin-top:10px"><button class="btn-gold sm" onclick="calAdd()">AGENDAR</button><button class="add" onclick="CAL.form=false;draw()">Cancelar</button></div></div>`;
+  return `<div class="card" id="calform"><div class="sh">＋ AGENDAR EVENTO</div><div class="calfg"><label>Tipo<select id="cft" onchange="calFT()"><option>Show semanal</option><option>PPV</option></select></label><label>Nome<input id="cfn" placeholder="${esc(B)} / nome do PPV"></label><label>Data<input type="date" id="cfd" value="${esc(d)}"></label><label>Local<input id="cfp" placeholder="Ex.: Orlando, FL"></label></div><div id="cfb" class="row" style="gap:12px;display:none;margin-top:8px"><span class="m">Brands do PPV:</span>${BR3.map(b=>`<label class="row" style="gap:4px"><input type="checkbox" name="cfbr" value="${b}" ${b===B?'checked':''}> ${b}</label>`).join('')}</div><div class="row" style="gap:8px;margin-top:10px"><button class="btn-gold sm" onclick="calAdd()">AGENDAR</button><button class="add" onclick="CAL.form=false;draw()">Cancelar</button></div></div>`;
 }
 function calFT(){const t=$('cft').value;$('cfb').style.display=t==='PPV'?'flex':'none';}
 function calAdd(){
@@ -3629,7 +3714,7 @@ function searchHtml(){
   const ph={Lutadores:'Digite o nome do lutador...',Equipes:'Digite o nome da equipe...',Eventos:'Digite o nome do evento...',Outros:'Digite para buscar em tudo...'}[SRC.tab];
   const nats=[...new Set(S.roster.map(r=>r.origin).filter(x=>x&&x!=='Não definido'))].sort(),sts=[...new Set(S.roster.map(r=>r.status||'Ativo'))].sort();
   const sel=(k,lb,ic,opts,all)=>`<div class="srf"><span>${ic} ${lb}</span><select onchange="srSet('${k}',this.value)"><option value="">${all}</option>${opts.map(o=>`<option value="${esc(o)}" ${SRC[k]===o?'selected':''}>${esc(o)}</option>`).join('')}</select></div>`;
-  const adv=SRC.tab==='Lutadores'?sel('brand','Brand','🗂',['Raw','SmackDown','NXT','Free Agency'],'Todos os Brands')+sel('gender','Gênero','⚥',['Masculino','Feminino'],'Todos')+sel('nat','Nacionalidade','🌐',nats,'Todas')+sel('cls','Classificação','★',CARD,'Qualquer')+sel('st','Status','👤',sts,'Qualquer'):(SRC.tab==='Outros'?'':sel('brand','Brand','🗂',['Raw','SmackDown','NXT','Free Agency'],'Todos os Brands'));
+  const adv=SRC.tab==='Lutadores'?sel('brand','Brand','🗂',BRS,'Todos os Brands')+sel('gender','Gênero','⚥',['Masculino','Feminino'],'Todos')+sel('nat','Nacionalidade','🌐',nats,'Todas')+sel('cls','Classificação','★',CARD,'Qualquer')+sel('st','Status','👤',sts,'Qualquer'):(SRC.tab==='Outros'?'':sel('brand','Brand','🗂',BRS,'Todos os Brands'));
   return `<section class="bhd"><div><h2 class="sech">🔍 BUSCAR</h2><div class="m">Encontre lutadores, equipes, eventos e muito mais!</div></div></section>
   <div class="htabs sect srtabs">${tabs}</div>
   <div class="srbox"><span>🔍</span><input id="gq" type="search" autocomplete="off" placeholder="${ph}" value="${esc(SRC.q)}" oninput="srSet('q',this.value)"><button onclick="srSet('q','');document.getElementById('gq').value=''" title="Limpar">✕</button></div>
@@ -3689,9 +3774,9 @@ function topPush(){
 
 
 /* ===== v6.4: Histórias no formato do concept (histórias + recomendações) ===== */
-const STL={tab:'Ativas',mode:'',edit:false,br:'',sel:'',form:false,d:null,det:false};
+const STL={ord:'',alert:false,tab:'Ativas',mode:'',edit:false,br:'',sel:'',form:false,d:null,det:false};
 const STEPS=[['start','Início da Rivalidade'],['first','Primeiro Confronto'],['promo','Grande Promo'],['match','Combate Decisivo'],['end','Conclusão']];
-const SL_BR=['Raw','SmackDown','NXT','Multi-Brand'];
+const slBrands=()=>BR3.concat('Multi-Brand');
 function slList(){return S.storylines=S.storylines||[];}
 function slProg(x){const st=x.steps||{};return Math.round(STEPS.filter(([k])=>st[k]).length/STEPS.length*100);}
 function slById(id){return slList().find(x=>x.id===id);}
@@ -3699,7 +3784,7 @@ function slTab(t){STL.tab=t;STL.form=false;STL.mode='';STL.edit=false;draw();}
 function slSel(id){STL.sel=id;STL.form=false;STL.det=false;STL.edit=false;draw();}
 function slStepOld(id,k){const x=slById(id);if(!x)return;x.steps=x.steps||{};x.steps[k]=!x.steps[k];const pr=slProg(x);x.status=pr>=100?'Concluída':pr>0?'Em andamento':(x.status==='Concluída'?'Em andamento':x.status);save();draw();}
 function slDel(id){if(!confirm('Excluir esta história?'))return;S.storylines=slList().filter(x=>x.id!==id);if(STL.sel===id)STL.sel='';save();draw();}
-function slNew(){STL.form=true;STL.tab='Ativas';STL.d={id:'',title:'',brand:B&&B!=='Free Agency'?B:'Raw',status:'Planejada',text:'',start:universeDate(),ids:[]};draw();}
+function slNew(){STL.form=true;STL.tab='Ativas';STL.d={id:'',title:'',brand:B&&B!=='Free Agency'?B:BR3[0],status:'Planejada',text:'',start:universeDate(),ids:[]};draw();}
 function slEditF(id){const x=slById(id);if(!x)return;STL.form=true;STL.d=JSON.parse(JSON.stringify(x));draw();}
 function slF(k,v){if(STL.d)STL.d[k]=v;}
 function slAddW(){const e=document.getElementById('sl_w');if(!e||!e.value||!STL.d)return;if(!STL.d.ids.includes(e.value)){if(STL.d.ids.length>=8){alert('Máximo de 8 envolvidos.');return;}STL.d.ids.push(e.value);}draw();}
@@ -3747,7 +3832,7 @@ function slRecs(){
 function slFormHtml(){
   const d=STL.d,ros=S.roster.filter(r=>r.role==='Lutador'&&r.brand!=='Free Agency'&&(d.brand==='Multi-Brand'||r.brand===d.brand)&&!d.ids.includes(r.id)).sort((a,b)=>a.name.localeCompare(b.name));
   return `<div class="card"><div class="sh">${d.id?'EDITAR HISTÓRIA':'NOVA HISTÓRIA'}</div>
-  <div class="calfg"><label>Título<input value="${esc(d.title)}" oninput="slF('title',this.value)" placeholder="Ex.: A Era de Roman Reigns"></label><label>Brand<select onchange="slF('brand',this.value);draw()">${SL_BR.map(b=>`<option ${d.brand===b?'selected':''}>${b}</option>`).join('')}</select></label><label>Status<select onchange="slF('status',this.value)">${['Planejada','Em andamento','Concluída'].map(b=>`<option ${d.status===b?'selected':''}>${b}</option>`).join('')}</select></label><label>Início<input type="date" value="${esc(d.start||'')}" onchange="slF('start',this.value)"></label></div>
+  <div class="calfg"><label>Título<input value="${esc(d.title)}" oninput="slF('title',this.value)" placeholder="Ex.: A Era de Roman Reigns"></label><label>Brand<select onchange="slF('brand',this.value);draw()">${slBrands().map(b=>`<option ${d.brand===b?'selected':''}>${b}</option>`).join('')}</select></label><label>Status<select onchange="slF('status',this.value)">${['Planejada','Em andamento','Concluída'].map(b=>`<option ${d.status===b?'selected':''}>${b}</option>`).join('')}</select></label><label>Início<input type="date" value="${esc(d.start||'')}" onchange="slF('start',this.value)"></label></div>
   <label class="m" style="display:block;margin-top:10px">Descrição</label><textarea class="f" rows="4" style="width:100%" oninput="slF('text',this.value)" placeholder="Conte a história…">${esc(d.text)}</textarea>
   <div class="m" style="margin-top:10px">ENVOLVIDOS (${d.ids.length}/8)</div>
   <div class="row" style="gap:6px;flex-wrap:wrap;margin:6px 0">${d.ids.map(id=>`<span class="chip">${esc(nm(id))} <a onclick="slRmW('${id}')" style="cursor:pointer">✕</a></span>`).join('')||'<span class="m">Ninguém ainda.</span>'}</div>
@@ -3763,7 +3848,7 @@ function slStepsOf(o){if(o.steps)return o.steps;const pr=o.progress||0,st={};STE
 function slItems(br){
   const L=[];
   S.feuds.forEach(f=>{if(br&&f.brand&&f.brand!==br)return;const ended=feudEnded(f),st=slStepsOf(f);
-    L.push({t:'riv',id:f.id,o:f,titleH:feudLabel(f),brand:f.brand||'Raw',status:ended?'Encerrada':(f.status||'Ativa'),ended,text:f.notes||'',ids:feudIds(f),pr:f.progress||0,start:(f.timeline||[]).map(x=>x.date).filter(Boolean).sort()[0]||'',steps:st});});
+    L.push({t:'riv',id:f.id,o:f,titleH:feudLabel(f),brand:f.brand||BR3[0],status:ended?'Encerrada':(f.status||'Ativa'),ended,text:f.notes||'',ids:feudIds(f),pr:f.progress||0,start:(f.timeline||[]).map(x=>x.date).filter(Boolean).sort()[0]||'',steps:st});});
   slList().forEach(x=>{if(br&&x.brand!=='Multi-Brand'&&x.brand!==br)return;
     L.push({t:'his',id:x.id,o:x,titleH:esc(x.title),brand:x.brand,status:x.status||'Planejada',ended:x.status==='Concluída',text:x.text||'',ids:x.ids||[],pr:slProg(x),start:x.start||'',steps:x.steps||{}});});
   return L;
@@ -3771,13 +3856,13 @@ function slItems(br){
 function slStepAny(t,id,k){
   if(t==='his'){slStepOld(id,k);return;}
   const f=S.feuds.find(x=>x.id===id);if(!f)return;
-  f.steps=Object.assign({},slStepsOf(f));f.steps[k]=!f.steps[k];
-  f.progress=Math.round(STEPS.filter(([z])=>f.steps[z]).length/STEPS.length*100);feudTouch(f);
+  const antes=Object.assign({},slStepsOf(f));f.steps=Object.assign({},antes);f.steps[k]=!f.steps[k];
+  f.progress=Math.round(STEPS.filter(([z])=>f.steps[z]).length/STEPS.length*100);heatStepsDiff(f,antes);feudTouch(f);
   if(f.steps[k])(f.timeline=f.timeline||[]).push({id:uid(),date:universeDate(),text:'Etapa: '+STEPS.find(([z])=>z===k)[1]});
   save();draw();
 }
 function slBr(b){STL.br=b;STL.sel='';draw();}
-function slMode(m){STL.mode=m;STL.edit=false;if(m==='riv'){OP.add('newfeud');if(!B||B==='Free Agency')B='Raw';}draw();}
+function slMode(m){STL.mode=m;STL.edit=false;if(m==='riv'){OP.add('newfeud');if(!B||B==='Free Agency')B=BR3[0];}draw();}
 function slEditAny(t,id){if(t==='his'){slEditF(id);return;}STL.edit=!STL.edit;if(STL.edit)FST[id]='open';draw();}
 function slDelAny(t,id){if(t==='his'){slDel(id);return;}if(!confirm('Excluir esta rivalidade?'))return;S.feuds=S.feuds.filter(x=>x.id!==id);if(STL.sel===id)STL.sel='';STL.edit=false;save();draw();}
 function slToFeud(id){const x=slById(id);if(!x||x.ids.length<2){alert('Adicione pelo menos 2 envolvidos.');return;}
@@ -3793,7 +3878,7 @@ function slAddRec(i){const rc=SLR[i];if(!rc||rc.kind==='next')return;
 function slRecCard(rc,i){
   const src=rc.kind==='next'?'<span class="hbd gr">PRÓXIMO PASSO</span>':rc.src==='mine'?'<span class="hbd pu">MINHA</span>':'<span class="hbd bl">APP</span>';
   const act=rc.kind==='next'?`slStepAny('${rc.it.t}','${rc.it.id}','${rc.step[0]}')`:`slAddRec(${i})`;
-  return `<div class="slrec">${wordmark(rc.brand==='Multi-Brand'?'Raw':rc.brand,1)}<div style="flex:1;min-width:0"><div class="hrt">${rc.kind==='next'?rc.it.titleH:esc(rc.title)} ${src}</div><div class="m clamp2">${esc(rc.text)}</div></div><button class="calgo" onclick="${act}">${rc.kind==='next'?'MARCAR':'ADICIONAR'}</button></div>`;
+  return `<div class="slrec">${wordmark(rc.brand==='Multi-Brand'?BR3[0]:rc.brand,1)}<div style="flex:1;min-width:0"><div class="hrt">${rc.kind==='next'?rc.it.titleH:esc(rc.title)} ${src}</div><div class="m clamp2">${esc(rc.text)}</div></div><button class="calgo" onclick="${act}">${rc.kind==='next'?'MARCAR':'ADICIONAR'}</button></div>`;
 }
 
 /* v6.6: banner no estilo do concept (logo no topo + quadro por tipo de luta) */
@@ -3809,7 +3894,7 @@ function slFrameInfo(x){
 }
 function slFace(id,small){return `<div class="slfc ${small?'sm':''}" onclick="openWrestler('${id}')" title="${esc(nm(id))}"><div class="slfp">${himg(person(id),'hbig')}</div><div class="slfn">${esc(nm(id))}</div></div>`;}
 function slHero(x){
-  const art=artOf(x.brand==='Multi-Brand'?'Raw':x.brand),fi=slFrameInfo(x),c=HBC[x.brand]||'#9b5de5';
+  const art=artOf(x.brand==='Multi-Brand'?BR3[0]:x.brand),fi=slFrameInfo(x),c=HBC[x.brand]||'#9b5de5';
   const top=`<div class="slbn" style="--c:${c}">${art.banner?`<img class="bbanner" src="${esc(art.banner)}" alt="" onerror="this.style.display='none'">`:''}<div class="slbnw">${art.banner?'':(x.brand==='Multi-Brand'?'<span class="wm" style="--c:#fff">MULTI-BRAND</span>':wordmark(x.brand))}</div></div>`;
   const cap=Math.max(1,fi.gs.length?Math.max(...fi.gs.map(g=>g.length)):1),sm=cap>3||fi.gs.length>2||(fi.gs[0]&&fi.gs[0].length>4);
   const grp=g=>`<div class="slgrp">${g.slice(0,4).map(id=>slFace(id,sm)).join('')}${g.length>4?`<div class="slmore">+${g.length-4}</div>`:''}</div>`;
@@ -3821,6 +3906,13 @@ function slHero(x){
   return top+`<div class="slframe" style="--c:${c}"><div class="slflab">${fi.label}</div>${inner}</div>`;
 }
 
+
+function heatDetail(f,x){
+  const i=heatInfo(f),end=feudEnded(f),log=(f.heatArq||[]).concat(f.heatLog||[]).slice().sort((a,b)=>b.semana-a.semana).slice(0,6);
+  return `<div class="heatbox"><div class="row" style="gap:10px;flex-wrap:wrap;align-items:center"><span class="m" style="font-weight:800;letter-spacing:.06em">HEAT</span>${heatBar(i.heat,HBC[x.brand],1)}<b>${heatLabel(i.heat)}</b><span class="m">${i.heat}/5</span>${paradaBadge(f)}${end?'':`<span class="sp"></span><button class="add" aria-label="Diminuir heat" title="Diminuir heat" onclick="heatManual('${f.id}',-1)">− Heat</button><button class="add" aria-label="Aumentar heat" title="Aumentar heat" onclick="heatManual('${f.id}',1)">＋ Heat</button>`}</div>
+  ${log.length?`<div class="heatlog">${log.map(e=>`<div><span class="m">${esc(weekLabel(uWeekStart(e.semana)))}</span> <b class="${e.delta>0?'up':e.delta<0?'dn':''}">${e.delta>0?'+':''}${e.delta}</b> <span>${esc(e.motivo)}</span></div>`).join('')}</div>`:`<div class="m" style="margin-top:6px">Sem mudanças de heat ainda.</div>`}</div>`;
+}
+
 function storiesDash(){
   const inBr=tab==='feuds'&&B&&B!=='Free Agency',br=inBr?B:(STL.br||'');
   const TB=['Ativas','Encerradas','Importar','Recomendações'];
@@ -3830,11 +3922,11 @@ function storiesDash(){
   const tabs=TB.map(k=>`<button class="${STL.tab===k?'on':''}" onclick="slTab('${k}')">${k}${cnt[k]!==undefined?' ('+cnt[k]+')':''}</button>`).join('');
   SLR=slRecs();
   if(br)SLR=SLR.filter(z=>z.kind==='next'?(z.brand===br||z.brand==='Multi-Brand'):(z.brand===br));
-  const chips=inBr?'':`<div class="row" style="gap:6px;flex-wrap:wrap;margin:10px 0 0">${['','Raw','SmackDown','NXT'].map(b=>`<button class="fm-chip ${br===b?'on':''}" onclick="slBr('${b}')">${b||'Todas as brands'}</button>`).join('')}</div>`;
+  const chips=inBr?'':`<div class="row" style="gap:6px;flex-wrap:wrap;margin:10px 0 0">${[''].concat(BR3).map(b=>`<button class="fm-chip ${br===b?'on':''}" onclick="slBr('${b}')">${b||'Todas as brands'}</button>`).join('')}</div>`;
   const head=`<section class="bhd"><div class="slhd"><span class="slbook">📖</span><div><h2 class="sech">RIVALIDADES & HISTÓRIAS${br?' · '+br.toUpperCase():''}</h2><div class="m">Crie, importe e gerencie rivalidades e sagas do seu universo!</div></div></div><div class="slinfo">ⓘ Histórias tornam seu show mais emocionante, aumentam o engajamento e criam rivalidades inesquecíveis!</div></section>${chips}<div class="htabs sect srtabs">${tabs}</div>`;
   if(STL.mode==='riv'){
     FEUDFORM=true;let fh='';try{fh=V.feudsRaw();}finally{FEUDFORM=false;}
-    const bsel=inBr?'':`<div class="row" style="gap:8px;margin-bottom:8px"><span class="m">Brand da rivalidade:</span><select onchange="B=this.value;draw()">${['Raw','SmackDown','NXT'].map(b=>`<option ${B===b?'selected':''}>${b}</option>`).join('')}</select></div>`;
+    const bsel=inBr?'':`<div class="row" style="gap:8px;margin-bottom:8px"><span class="m">Brand da rivalidade:</span><select onchange="B=this.value;draw()">${BR3.map(b=>`<option ${B===b?'selected':''}>${b}</option>`).join('')}</select></div>`;
     return head+`<div style="margin-top:12px"><button class="add" onclick="slMode('')">← Voltar</button></div>`+`<div style="margin-top:10px">${bsel}${fh}</div>`;
   }
   if(STL.tab==='Importar'){
@@ -3845,20 +3937,25 @@ function storiesDash(){
     return head+`<div class="m" style="margin:4px 0 10px">Recomendações geradas a partir do banco de histórias do app (${STORY_BANK.length}), dos modelos que você escreveu ou importou (${(S.stories||[]).filter(x=>x.on!==false).length}) e dos próximos passos das suas rivalidades e histórias. Os nomes vêm do seu elenco e o rodízio muda a cada semana. ADICIONAR cria uma rivalidade em Ativas.</div><div class="callist">${SLR.length?SLR.map(slRecCard).join(''):em('Cadastre lutadores com alinhamento (Face/Heel) para gerar recomendações.')}</div>`;
   }
   if(STL.form&&STL.d)return head+slFormHtml();
-  const list=STL.tab==='Encerradas'?end:act;
+  let list=STL.tab==='Encerradas'?end:act;
+  const parados=act.filter(i=>i.t==='riv'&&heatInfo(i.o).parada);
+  if(STL.tab==='Ativas'&&STL.ord==='heat')list=list.slice().sort((a,b)=>(b.t==='riv'?heatInfo(b.o).heat:0)-(a.t==='riv'?heatInfo(a.o).heat:0));
   let x=list.find(y=>y.id===STL.sel);if(!x){x=list[0];STL.sel=x?x.id:'';}
   const ico=y=>y.t==='riv'?'🔥':'📖';
-  const left=list.map(y=>`<div class="sli ${x&&y.id===x.id?'on':''}" onclick="slSel('${y.id}')">${wordmark(y.brand==='Multi-Brand'?'Raw':y.brand,1)}<div style="flex:1;min-width:0"><div class="hrt">${ico(y)} ${y.titleH}</div><div class="m">${esc(y.brand)} • ${esc(y.status)}</div></div><span>›</span></div>`).join('')
+  const ctl=STL.tab==='Ativas'?`<div class="row" style="gap:8px;flex-wrap:wrap;margin-bottom:8px;align-items:center">${parados.length?`<button class="heatalert ${STL.alert?'on':''}" onclick="slAlert()" aria-label="${parados.length} rivalidades paradas">⚠ ${parados.length} ${LANG==='en'?'stalled':(parados.length>1?'paradas':'parada')}</button>`:''}<label class="m">Ordenar <select onchange="slOrd(this.value)"><option value="" ${STL.ord?'':'selected'}>Padrão</option><option value="heat" ${STL.ord==='heat'?'selected':''}>Heat (maior primeiro)</option></select></label></div>`:'';
+  const alertCard=(STL.tab==='Ativas'&&STL.alert&&parados.length)?`<div class="card" style="margin-bottom:10px;border-color:#f4c95d"><div class="sh">⏸ RIVALIDADES PARADAS · PRÓXIMA ETAPA SUGERIDA</div><div class="callist">${parados.map(i=>{const nx=STEPS.find(([k])=>!i.steps[k]);return nx?slRecCard({kind:'next',src:'next',it:i,step:nx,brand:i.brand,title:i.title,text:'Próximo passo: '+nx[1]},-1):'';}).join('')||'<div class="m">Todas as etapas já foram marcadas.</div>'}</div></div>`:'';
+  const left=ctl+list.map(y=>`<div class="sli ${x&&y.id===x.id?'on':''}" onclick="slSel('${y.id}')">${wordmark(y.brand==='Multi-Brand'?BR3[0]:y.brand,1)}<div style="flex:1;min-width:0"><div class="hrt">${ico(y)} ${y.titleH}</div><div class="m">${esc(y.brand)} • ${esc(y.status)}</div>${y.t==='riv'&&!y.ended?`<div class="row" style="gap:8px;flex-wrap:wrap;margin-top:3px">${heatTag(y.o,HBC[y.brand])}${paradaBadge(y.o)}</div>`:''}</div><span>›</span></div>`).join('')
     +`<div class="row" style="gap:8px;margin-top:8px;flex-wrap:wrap"><button class="add" style="flex:1" onclick="slMode('riv')">⊕ NOVA RIVALIDADE</button><button class="add" style="flex:1" onclick="slNew()">⊕ CRIAR NOVA HISTÓRIA</button></div>`;
   let center='',right='';
   if(x){
-    const o=x.o,riv=x.t==='riv',ids=x.ids,art=artOf(x.brand==='Multi-Brand'?'Raw':x.brand);
+    const o=x.o,riv=x.t==='riv',ids=x.ids,art=artOf(x.brand==='Multi-Brand'?BR3[0]:x.brand);
     const ph=riv?feudSides(o).map(g=>g[0]):ids.slice(0,2);
     const tt=riv&&o.hasTitle&&o.titleId?(S.titles.find(z=>z.id===o.titleId)||{}).name:'';
     center=slHero(x);
     center+=`
     <div class="sltt">${x.titleH}</div><div class="row" style="gap:6px;flex-wrap:wrap;margin:4px 0">${tag(riv?'🔥 Rivalidade':'📖 História',riv?'':'face')}${tt?tag('🏆 '+tt,'face'):''}${riv?tag(o.division||'Masculino'):''}</div>
     <div class="sltx">${esc(x.text||'Sem descrição.')}</div>${riv&&o.goal?`<div class="m" style="margin-top:4px">🎯 ${esc(o.goal)}</div>`:''}
+    ${riv?heatDetail(o,x):''}
     <div class="slinfs"><div><span class="m">BRAND</span><b>${esc(x.brand)}</b></div><div><span class="m">STATUS</span><b style="color:${x.ended?'#8a93a6':x.status==='Pausada'?'#f4c95d':x.status==='Planejada'?'#f4c95d':'#3ddc84'}">${esc(x.status)}</b></div><div><span class="m">INÍCIO</span><b>${x.start?esc(fmtBR(x.start)):'—'}</b></div></div>
     ${STL.det?`<div class="card" style="margin-top:10px"><div class="sh">DETALHES</div>${riv?(()=>{const tl=(o.timeline||[]).slice().sort((a,b)=>(a.date||'').localeCompare(b.date||''));return (o.story?`<div class="m" style="margin-bottom:8px">${esc(o.story)}</div>`:'')+(tl.length?`<div class="tl">${tl.map(e=>`<div class="te"><span class="m">${e.date?fmtBR(e.date):'sem data'}</span><div>${esc(e.text)}</div></div>`).join('')}</div>`:'<div class="m">Nenhum momento registrado ainda.</div>');})():(ids.length>=2?`<button class="add" onclick="slToFeud('${x.id}')">🔥 Transformar em rivalidade</button><div class="m" style="margin-top:6px">A história vira uma rivalidade entre os dois primeiros envolvidos, mantendo o progresso.</div>`:'<div class="m">Adicione 2 ou mais envolvidos para transformar em rivalidade.</div>')}</div>`:''}
     ${riv&&STL.edit?`<div style="margin-top:10px">${feudCard(o)}</div>`:''}`;
@@ -3867,15 +3964,148 @@ function storiesDash(){
   }else{center=em(STL.tab==='Encerradas'?'Nenhuma rivalidade ou história encerrada.':'Nada ativo'+(br?' em '+br:'')+'. Crie uma rivalidade, uma história ou adicione uma recomendação abaixo.');}
   const bottom=SLR.filter(z=>z.kind!=='next').slice(0,2);
   const recs=`<div class="hsh" style="margin-top:16px">⭐ HISTÓRIAS RECOMENDADAS</div><div class="slrecs">${bottom.length?bottom.map(z=>slRecCard(z,SLR.indexOf(z))).join(''):em('Sem recomendações no momento.')}</div><div style="text-align:right;margin-top:6px"><a class="lk" onclick="slTab('Recomendações')">Ver todas as recomendações →</a></div>`;
-  return head+`<div class="slg"><div class="slleft">${left}</div><div>${center}</div><div>${right}</div></div>`+recs;
+  return head+alertCard+`<div class="slg"><div class="slleft">${left}</div><div>${center}</div><div>${right}</div></div>`+recs;
 }
 V.feudsRaw=V.feuds;V.feuds=storiesDash;V.stories=storiesDash;
 
+
+/* ===== v7.0: adicionar, editar e remover brands ===== */
+function brandLabels(){TABS.forEach(t=>{if(t[0]==='downgrade')t[1]='Downgrade → '+(devName()||'—');if(t[0]==='nxtcut')t[1]='Revisão da '+B;});}
+function applyTheme(theme){
+  const el=document.documentElement,cfg=brandCfg(theme);
+  ['--ac','--on','--bg','--card','--bd'].forEach(k=>el.style.removeProperty(k));
+  if(cfg&&!cfg.theme){
+    const c=cfg.color,h=c.replace('#',''),lum=(parseInt(h.substr(0,2),16)*.299+parseInt(h.substr(2,2),16)*.587+parseInt(h.substr(4,2),16)*.114);
+    el.dataset.b='Custom';el.style.setProperty('--ac',c);el.style.setProperty('--on',lum>150?'#111':'#fff');
+    el.style.setProperty('--bg','color-mix(in srgb,'+c+' 6%,#050507)');el.style.setProperty('--card','color-mix(in srgb,'+c+' 10%,#0a0a0d)');el.style.setProperty('--bd','color-mix(in srgb,'+c+' 24%,#14141a)');
+  }else el.dataset.b=(cfg&&cfg.theme)||theme;
+}
+const BR_BAD=['free agency','multi-brand','todos','todas','global'];
+function brCheck(name,except){
+  name=(name||'').trim().replace(/\s+/g,' ');
+  if(!name)return {err:'Digite um nome para a brand.'};
+  if(name.length>24)return {err:'Use no máximo 24 caracteres.'};
+  if(/['"`\\<>&|]/.test(name))return {err:'Não use aspas, barras ou os símbolos < > & | no nome.'};
+  if(BR_BAD.includes(name.toLowerCase()))return {err:'Esse nome é reservado.'};
+  if(BRCFG.some((b,i)=>i!==except&&b.name.toLowerCase()===name.toLowerCase()))return {err:'Já existe uma brand com esse nome.'};
+  return {name};
+}
+function brAdd(){
+  const c=brCheck($('br_n').value);if(c.err){alert(c.err);return;}
+  BRCFG.push({name:c.name,color:$('br_c').value||'#16a34a',dev:$('br_t').value==='dev',wk:+$('br_w').value});
+  S.brands=BRCFG;applyBrands(BRCFG);save();draw();cloudToast('✅ Brand '+c.name+' criada.');
+}
+function brSet(i,k,v){
+  const b=BRCFG[i];if(!b)return;
+  if(k==='color'){b.color=v;delete b.color2;delete b.theme;}
+  else if(k==='dev')b.dev=v==='dev';
+  else if(k==='wk')b.wk=+v;
+  S.brands=BRCFG;applyBrands(BRCFG);save();draw();
+}
+function brMove(i,d){const j=i+d;if(j<0||j>=BRCFG.length)return;const t=BRCFG[i];BRCFG[i]=BRCFG[j];BRCFG[j]=t;S.brands=BRCFG;applyBrands(BRCFG);save();draw();}
+function brRename(i,v){
+  const b=BRCFG[i];if(!b)return;const old=b.name,c=brCheck(v,i);
+  if(c.err){alert(c.err);draw();return;}
+  if(c.name===old)return;
+  if(!confirm('Renomear "'+old+'" para "'+c.name+'"? Lutadores, títulos, shows, rivalidades e histórico dessa brand passam para o novo nome.')){draw();return;}
+  const nw=c.name;
+  const fix=o=>{if(o&&o.brand===old)o.brand=nw;};
+  ['roster','titles','teams','factions','feuds','storylines'].forEach(k=>(S[k]||[]).forEach(fix));
+  (S.stories||[]).forEach(fix);
+  (S.shows||[]).forEach(sh=>{fix(sh);if(Array.isArray(sh.brands))sh.brands=sh.brands.map(x=>x===old?nw:x);if(sh.type==='Show semanal'&&sh.name===old)sh.name=nw;});
+  (S.moves||[]).forEach(m=>{if(m.from===old)m.from=nw;if(m.to===old)m.to=nw;});
+  ['weeklyPush','brandArt'].forEach(k=>{if(S[k]&&S[k][old]!==undefined){S[k][nw]=S[k][old];delete S[k][old];}});
+  if(S.year)Object.keys(S.year).forEach(k=>{const m=k.match(/^(\d+)-(.+)$/);if(m&&m[2]===old){S.year[m[1]+'-'+nw]=S.year[k];delete S.year[k];}});
+  b.name=nw;S.brands=BRCFG;
+  if(B===old)B=nw;if(typeof SEL!=='undefined'&&SEL[old]!==undefined){SEL[nw]=SEL[old];delete SEL[old];}
+  if(GRS.b===old)GRS.b=nw;if(STL.br===old)STL.br=nw;
+  applyBrands(BRCFG);save();draw();cloudToast('✅ Brand renomeada para '+nw+'.');
+}
+function brDel(i){
+  const b=BRCFG[i];if(!b)return;if(BRCFG.length<=1){alert('Mantenha pelo menos uma brand.');return;}
+  const n=b.name,cnt=k=>(S[k]||[]).filter(x=>x.brand===n).length;
+  const shn=(S.shows||[]).filter(x=>brandsFor(x).length===1&&brandsFor(x)[0]===n).length;
+  if(!confirm('Remover a brand "'+n+'"?\n\n• '+cnt('roster')+' lutador(es) vão para a Free Agency\n• Serão excluídos: '+cnt('titles')+' título(s), '+cnt('teams')+' equipe(s), '+cnt('factions')+' facção(ões), '+cnt('feuds')+' rivalidade(s) e '+shn+' show(s) só dessa brand\n\nEsta ação não pode ser desfeita. Recomendo exportar um backup antes.'))return;
+  const d=universeDate();
+  S.roster.forEach(r=>{if(r.brand===n){(S.moves=S.moves||[]).unshift({date:d,id:r.id,name:r.name,from:n,to:'Free Agency',kind:'cut'});r.brand='Free Agency';}});
+  const tIds=new Set(S.titles.filter(t=>t.brand===n).map(t=>t.id)),tmIds=new Set(S.teams.filter(t=>t.brand===n).map(t=>t.id)),fcIds=new Set(S.factions.filter(t=>t.brand===n).map(t=>t.id));
+  S.titles=S.titles.filter(t=>!tIds.has(t.id));
+  S.teams=S.teams.filter(t=>!tmIds.has(t.id));S.titles.forEach(t=>{if(tmIds.has(t.champ))t.champ='';});
+  S.factions=S.factions.filter(t=>!fcIds.has(t.id));S.roster.forEach(r=>{if(fcIds.has(r.faction))r.faction='';});
+  S.feuds=S.feuds.filter(f=>f.brand!==n);
+  S.shows=S.shows.filter(sh=>!(brandsFor(sh).length===1&&brandsFor(sh)[0]===n));
+  S.shows.forEach(sh=>{if(Array.isArray(sh.brands))sh.brands=sh.brands.filter(x=>x!==n);if(sh.brand===n)sh.brand=(sh.brands||[])[0]||BR3[0];});
+  (S.storylines||[]).forEach(x=>{if(x.brand===n)x.brand='Multi-Brand';});(S.stories||[]).forEach(x=>{if(x.brand===n)x.brand='Todas';});
+  ['weeklyPush','brandArt'].forEach(k=>{if(S[k])delete S[k][n];});
+  if(S.year)Object.keys(S.year).forEach(k=>{if(k.replace(/^\d+-/,'')===n)delete S.year[k];});
+  BRCFG.splice(i,1);S.brands=BRCFG;applyBrands(BRCFG);
+  if(B===n){B=BR3[0];tab='landing';}if(GRS.b===n)GRS.b='Todos';if(STL.br===n)STL.br='';
+  save();draw();cloudToast('🗑 Brand '+n+' removida.');
+}
+function brandsHtml(){
+  const wdays=['Domingo','Segunda','Terça','Quarta','Quinta','Sexta','Sábado'];
+  const row=(b,i)=>`<div class="brrow"><input type="color" value="${esc(b.color)}" onchange="brSet(${i},'color',this.value)" title="Cor da brand"><input class="brn" value="${esc(b.name)}" onchange="brRename(${i},this.value)" title="Nome"><select onchange="brSet(${i},'dev',this.value)" title="Tipo"><option value="main" ${b.dev?'':'selected'}>Principal</option><option value="dev" ${b.dev?'selected':''}>Desenvolvimento</option></select><select onchange="brSet(${i},'wk',this.value)" title="Dia do show semanal">${wdays.map((d,k)=>`<option value="${k}" ${(b.wk==null?3:b.wk)===k?'selected':''}>${d}</option>`).join('')}</select><span class="sp"></span><button class="x mv" onclick="brMove(${i},-1)" ${i?'':'disabled'}>↑</button><button class="x mv" onclick="brMove(${i},1)" ${i<BRCFG.length-1?'':'disabled'}>↓</button><button class="x mv" onclick="brDel(${i})">🗑</button></div>`;
+  return `<section class="bhd"><div class="slhd"><span class="slbook">🏷</span><div><h2 class="sech">EDITAR BRANDS</h2><div class="m">Adicione, renomeie, recolora, reordene ou remova as brands do seu universo.</div></div></div></section>
+  <div class="card"><div class="sh">SUAS BRANDS · ${BRCFG.length}</div><div class="m" style="margin:6px 0 10px"><b>Principal</b>: elenco principal (pode sofrer downgrade). <b>Desenvolvimento</b>: recebe os downgrades e tem a revisão semestral (como a NXT). Logo e banner de cada brand são editados na Home dela.</div>${BRCFG.map(row).join('')}</div>
+  <div class="card"><div class="sh">＋ NOVA BRAND</div><div class="calfg"><label>Nome<input id="br_n" maxlength="24" placeholder="Ex.: Dynamite"></label><label>Cor<input id="br_c" type="color" value="#16a34a"></label><label>Tipo<select id="br_t"><option value="main">Principal</option><option value="dev">Desenvolvimento</option></select></label><label>Dia do show semanal<select id="br_w">${wdays.map((d,k)=>`<option value="${k}" ${k===3?'selected':''}>${d}</option>`).join('')}</select></label></div><div class="row" style="margin-top:10px"><button class="btn-gold sm" onclick="brAdd()">ADICIONAR BRAND</button></div><div class="m" style="margin-top:8px">A nova brand começa vazia: crie títulos, equipes e shows nela ou mova lutadores pelo Roster Global.</div></div>`;
+}
+V.brands=brandsHtml;
+
+
+/* ===== v7.1: Heat e alerta de estagnação das rivalidades ===== */
+function uDateOf(st){const sh=(st.shows||[]);const done=sh.filter(x=>x.completed&&x.date).map(x=>x.date).sort();if(done.length)return done[done.length-1];const all=sh.filter(x=>x.date).map(x=>x.date).sort();return all.length?all[0]:dstr(new Date());}
+const uSemanaAtual=()=>uWeek(universeDate());
+function heatEventos(f){
+  const ids=feudIds(f),ev=[];
+  S.shows.forEach(sh=>{if(!sh.date)return;const w=uWeek(sh.date);
+    (sh.matches||[]).forEach((m,i)=>{
+      if(!(sh.completed||m.result))return;
+      const hit=m.feudId===f.id||(ids.length>=2&&ids.every(x=>(m.participants||[]).includes(x)));if(!hit)return;
+      const est=(typeof m.stars==='number'&&m.matchType!=='Promo')?m.stars:null;
+      ev.push({semana:w,tipo:'luta',estrelas:est,ref:sh.id+'|'+i,motivo:est==null?'':sh.name+': '+starTxt(est)});});});
+  (f.stepEvents||[]).forEach(e=>ev.push({semana:e.semana,tipo:'etapa',id:e.id,motivo:'Etapa: '+((STEPS.find(x=>x[0]===e.k)||[])[1]||e.k)}));
+  (f.heatManual||[]).forEach(e=>ev.push({semana:e.semana,tipo:'manual',id:e.id,pedido:e.pedido,motivo:e.motivo||'Ajuste manual'}));
+  return ev;
+}
+function heatRecalc(f,atual){
+  if(feudEnded(f)){if(f.heatFim==null)f.heatFim=atual;return;}   // encerrada: heat congelado
+  if(f.heatFim!=null){   // reativada: recomeça do heat atual, guardando o histórico
+    f.heatArq=(f.heatArq||[]).concat(f.heatLog||[]);f.heatLog=[];f.heatInicial=f.heat;f.heatDesde=atual;f.ultimoAvancoBase=atual;f.heatFim=null;}
+  if(f.heatDesde==null){f.heatDesde=atual;f.heatInicial=f.heat==null?HEAT_INICIAL:f.heat;f.ultimoAvancoBase=atual;}
+  const r=calcularHeat({inicial:f.heatInicial,desde:f.heatDesde,semanaAtual:atual,ultimoAvancoBase:f.ultimoAvancoBase,eventos:heatEventos(f)});
+  f.heat=r.heat;f.heatLog=r.log;f.ultimoAvancoSemana=r.ultimoAvanco;
+}
+function heatRecalcAll(){if(!S||!S.feuds||!S.shows)return;const atual=uSemanaAtual();if(atual==null)return;S.feuds.forEach(f=>heatRecalc(f,atual));}
+function heatInfo(f){const atual=uSemanaAtual(),ult=f.ultimoAvancoSemana==null?atual:f.ultimoAvancoSemana,sem=Math.max(0,atual-ult);
+  return {heat:f.heat==null?HEAT_INICIAL:f.heat,semanasParada:sem,parada:!feudEnded(f)&&sem>=LIMITE_PARADA};}
+function heatLabel(h){return HEAT_LABELS[LANG==='en'?'en':'pt'][heatLabelKey(h)];}
+function heatBar(h,color,big){const en=LANG==='en',alt=en?`Heat ${h} of 5`:`Heat ${h} de 5`;
+  return `<span class="heatbar ${big?'big':''}" role="img" aria-label="${alt}" title="${alt}" style="--c:${color||'#e11d2e'}">${[1,2,3,4,5].map(i=>`<i class="${i<=h?'on':''}"></i>`).join('')}</span>`;}
+function heatTag(f,color){const i=heatInfo(f);return `<span class="heatwrap">${heatBar(i.heat,color)}<span class="heatlbl">${heatLabel(i.heat)}</span></span>`;}
+function paradaBadge(f){const i=heatInfo(f);return i.parada?`<span class="hbd pd" title="Sem avanço há ${i.semanasParada} semanas">⏸ ${LANG==='en'?'Stalled for '+i.semanasParada+' weeks':'Parada há '+i.semanasParada+' semanas'}</span>`:'';}
+/* etapas avançadas viram eventos (cada etapa só conta uma vez; desmarcar remove o evento) */
+function heatStepsDiff(f,antes){
+  const dep=slStepsOf(f),w=uSemanaAtual();f.stepEvents=f.stepEvents||[];
+  STEPS.forEach(([k])=>{
+    if(!antes[k]&&dep[k]&&!f.stepEvents.some(e=>e.k===k))f.stepEvents.push({id:uid(),k,semana:w});
+    if(antes[k]&&!dep[k])f.stepEvents=f.stepEvents.filter(e=>e.k!==k);});
+}
+function heatManual(id,d){
+  const f=S.feuds.find(x=>x.id===id);if(!f||feudEnded(f))return;
+  const m=prompt(d>0?'Motivo do aumento de heat (opcional):':'Motivo da redução de heat (opcional):','');if(m===null)return;
+  (f.heatManual=f.heatManual||[]).push({id:uid(),semana:uSemanaAtual(),pedido:d,motivo:(m||'').trim()||'Ajuste manual'});
+  save();draw();
+}
+function slOrd(v){STL.ord=v;draw();}
+function slAlert(){STL.alert=!STL.alert;draw();}
+
 function draw() {
   const y=window.scrollY;
+  if(B!=='Free Agency'&&!BR3.includes(B))B=BR3[0]||'Free Agency';
+  brandLabels();
   const theme = tab==='globalRoster' ? 'Global' : B;
-  document.documentElement.dataset.b = theme;
-  if(B==='Free Agency'&&!['freeAgency','globalRoster','landing','bk','search','account','stories'].includes(tab))tab='freeAgency';
+  applyTheme(theme);
+  if(B==='Free Agency'&&!['freeAgency','globalRoster','landing','bk','search','account','stories','brands'].includes(tab))tab='freeAgency';
   // Título do header: Universe Desk na home; nome da brand quando selecionada; Roster Global / Free Agency
   const h1 = document.querySelector('header.masthead h1');
   const sub = document.querySelector('header.masthead .sub');
@@ -3885,7 +4115,7 @@ function draw() {
     else if(B==='Free Agency'){ h1.innerHTML='FREE <span>AGENCY</span>'; if(sub)sub.textContent='Agentes livres e contratos'; }
     else { h1.innerHTML=B.toUpperCase()+' <span>DESK</span>'; if(sub)sub.textContent='Brand ativa · booking em andamento'; }
   }
-  const brandTabs=B==='Free Agency'?[]:TABS.filter(([k])=>['roster','titles','feuds','shows','teams','push','summary','year'].includes(k)||(k==='downgrade'&&B!=='NXT')||(k==='nxtcut'&&B==='NXT'));
+  const brandTabs=B==='Free Agency'?[]:TABS.filter(([k])=>['roster','titles','feuds','shows','teams','push','summary','year'].includes(k)||(k==='downgrade'&&devName()&&!isDev(B))||(k==='nxtcut'&&isDev(B)));
   $('top').innerHTML=`<nav class="home-nav"><button class="${tab==='landing'?'on':''}" onclick="go('landing')">HOME</button><div class="brands">${BRS.filter(b=>b!=='Free Agency').map(b=>`<button style="--c:${COL[b]}" class="${b===B&&tab!=='landing'&&tab!=='globalRoster'?'on':''}" onclick="sb('${b}')">${b}</button>`).join('')}</div><span class="nav-divider" aria-hidden="true"></span><button style="--c:${COL['Free Agency']}" class="nav-wide ${B==='Free Agency'&&tab!=='globalRoster'?'on':''}" onclick="sb('Free Agency')">FREE AGENCY</button><button style="--c:#20c9b0" class="nav-wide ${tab==='globalRoster'?'on':''}" onclick="go('globalRoster')">ROSTER GLOBAL</button><button style="--c:#f4c95d" class="nav-wide ${tab==='bk'?'on':''}" onclick="go('bk')">💾 BACKUP</button><button style="--c:#8ab4ff" class="nav-wide ${tab==='search'?'on':''}" onclick="go('search')">🔍 BUSCA</button><button style="--c:#f59e0b" class="nav-wide ${tab==='stories'?'on':''}" onclick="go('stories')">📖 HISTÓRIAS</button><button style="--c:#ffd166" class="nav-wide" onclick="setLang('${LANG==='en'?'pt':'en'}')">🌐 ${LANG==='en'?'PORTUGUÊS':'ENGLISH'}</button><button id="acctBtn" style="--c:#7ee0a1" class="nav-wide ${tab==='account'?'on':''}" onclick="go('account')">${acctLabel()}</button></nav>${tab==='all'?`<div class="brand-home-label" style="--c:${COL[B]}">${B.toUpperCase()} · HOME DA BRAND</div><nav class="brand-menu">${brandTabs.map(([k,l])=>`<button class="brand-menu-btn ${tab===k?'on':''}" onclick="go('${k}')">${l}<span>ABRIR →</span></button>`).join('')}</nav>`:''}`;
   const back=c=>(B!=='Free Agency'&&['roster','titles','feuds','shows','teams','push','summary','year','downgrade','nxtcut'].includes(tab))?`<button class="back-btn ${c}" style="--c:${COL[B]}" onclick="go('all')">← Voltar à Home da ${B}</button>`:'';
   let _body;
@@ -4323,6 +4553,12 @@ body.noscroll{overflow:hidden}
 .slfc{flex:1 1 0;min-width:0;max-width:130px;cursor:pointer;text-align:center}.slfc.sm{max-width:96px}
 .slfp{position:relative;aspect-ratio:3/4;border-radius:6px 6px 0 0;overflow:hidden;background:linear-gradient(180deg,#141a2a,#080b13);border:1px solid color-mix(in srgb,var(--c) 60%,#334)}
 .slfn{font-size:11px;font-weight:800;background:#05070c;padding:3px 2px;border:1px solid color-mix(in srgb,var(--c) 60%,#334);border-top:0;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.brrow{display:flex;align-items:center;gap:8px;flex-wrap:wrap;padding:8px 0;border-top:1px solid var(--bd)}.brrow input[type=color]{width:38px;height:34px;padding:0;border:1px solid var(--bd);background:none;border-radius:6px}.brrow .brn{flex:1;min-width:130px}.brrow select{max-width:150px}
+.heatbar{display:inline-flex;gap:3px;vertical-align:middle}.heatbar i{width:16px;height:7px;border-radius:2px;background:#2a2f3b}.heatbar i.on{background:var(--c);box-shadow:0 0 6px color-mix(in srgb,var(--c) 60%,transparent)}.heatbar.big i{width:28px;height:11px}
+.heatwrap{display:inline-flex;align-items:center;gap:6px}.heatlbl{font-size:11px;color:#c7cdd9}
+.hbd.pd{background:#4a3a0c;color:#f4c95d;border:1px solid #7a5f12}
+.heatalert{background:#4a3a0c;color:#f4c95d;border:1px solid #7a5f12;border-radius:16px;padding:5px 12px;font-weight:800;cursor:pointer}.heatalert.on{background:#f4c95d;color:#1a1400}
+.heatbox{margin:8px 0;padding:10px 12px;border:1px solid var(--bd);border-radius:8px;background:#0d1017}.heatlog{margin-top:8px;display:flex;flex-direction:column;gap:3px;font-size:12px}.heatlog b.up{color:#3ddc84}.heatlog b.dn{color:#ff6b6b}
 /* home da brand */
 .bhd{display:flex;justify-content:space-between;align-items:center;gap:12px;padding:0 0 12px;border-bottom:1px solid var(--bd);margin-bottom:12px}
 .bhd .wm{font-size:clamp(26px,3vw,40px)}
