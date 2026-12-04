@@ -475,6 +475,21 @@ hr { border:0;border-top:1px solid var(--bd); }
 .champions-corner{position:fixed;right:18px;bottom:14px;z-index:15;width:min(330px,calc(100vw - 28px));max-height:34vh;overflow:auto;background:rgba(15,15,20,.96);backdrop-filter:blur(10px);border:1px solid var(--bd);border-left:3px solid var(--ac);border-radius:10px;padding:12px 14px;box-shadow:0 12px 40px #0008}.champions-corner .sh{margin-bottom:8px}.champion-mini{display:flex;flex-direction:column;gap:2px;padding:7px 0;border-top:1px solid var(--bd);font-size:12px}.champion-mini span{color:var(--muted)}.champion-mini b{font-size:13px}
 @media(max-width:700px){.brand-picker{grid-template-columns:1fr}.free-tile,.roster-tile{grid-column:auto}.champions-corner{right:8px;bottom:8px;max-height:26vh}.home-nav{justify-content:center}.home-nav .nav-label{width:100%;text-align:center;margin:0}.brand-menu-btn{min-width:calc(50% - 10px)}}
 
+/* v7.2: revisão do card, modal e botões de risco */
+.vrow{display:flex;gap:8px;align-items:flex-start;padding:8px 10px;margin:4px 0;border:1px solid var(--bd);border-left:4px solid var(--mu);border-radius:6px;background:var(--in);cursor:pointer;font-size:13px;line-height:1.4}
+.vrow.erro{border-left-color:#e5484d}.vrow.aviso{border-left-color:#f2b632}.vrow.dica{border-left-color:#3aa0ff}.vrow.ok{opacity:.65;border-left-color:#3fb950}
+.vrow:focus-visible{outline:2px solid var(--ac);outline-offset:2px}
+.vmsg{flex:1;min-width:0}
+.vgh{font-size:12px;font-weight:700;margin:10px 0 2px;color:var(--mu)}
+.vgh.erro{color:#e5484d}.vgh.aviso{color:#f2b632}.vgh.dica{color:#3aa0ff}
+.vbadge{padding:2px 7px;border:1px solid var(--bd)}.vbadge.erro{border-color:#e5484d}.vbadge.aviso{border-color:#f2b632}.vbadge.dica{border-color:#3aa0ff}
+.vflash{animation:vflash 1.6s ease-out}
+@keyframes vflash{0%,60%{box-shadow:0 0 0 3px var(--ac)}100%{box-shadow:0 0 0 0 transparent}}
+@media (prefers-reduced-motion:reduce){.vflash{animation:none;outline:2px solid var(--ac)}}
+.vmodal{position:fixed;inset:0;z-index:9999;background:rgba(0,0,0,.65);display:flex;align-items:center;justify-content:center;padding:16px}
+.vbox{background:var(--card);color:var(--tx);border:1px solid var(--bd);border-radius:10px;max-width:560px;width:100%;max-height:85vh;overflow:auto;padding:16px}
+.vgo{background:#b9770e!important;color:#fff!important}
+.vdanger{border-color:#c0392b!important;color:#ff6b6b!important}
 </style>
 </head>
 <body>
@@ -563,6 +578,159 @@ function calcularHeat(o) {
 const heatLabelKey = h => h <= 2 ? 0 : h === 3 ? 1 : h === 4 ? 2 : 3;
 const HEAT_LABELS = {pt: ['Fria', 'Morna', 'Quente', 'Pegando fogo'], en: ['Cold', 'Warm', 'Hot', 'On fire']};
 /* HEAT-CORE:END */
+
+/* VALID-CORE:BEGIN (funções puras: testadas em validacoes.test.js) */
+const VALID_SEMANAS_RIVALIDADE = 3;                    // semanas sem lutarem juntos para a dica de rivalidade parada
+const VALID_MULTI = ['Royal Rumble', 'Battle Royal'];   // tipos em que o mesmo lutador pode aparecer em mais de uma luta
+const VALID_NIVEL = {erro: 0, aviso: 1, dica: 2};
+const VALID_MSG = {
+  lesionado:    {pt: '{nome} está lesionado (luta {n}). Troque o lutador ou confirme para continuar.', en: '{nome} is injured (match {n}). Swap the wrestler or confirm to continue.'},
+  lesionadoTag: {pt: '{nome}, da dupla com {parceiros}, está lesionado (luta {n}). Troque o lutador ou confirme para continuar.', en: '{nome}, teaming with {parceiros}, is injured (match {n}). Swap the wrestler or confirm to continue.'},
+  removido:     {pt: 'A luta {n} tem um participante que foi removido do roster. Troque o participante ou remova a luta.', en: 'Match {n} has a participant who was removed from the roster. Replace the participant or delete the match.'},
+  dupla:        {pt: '{nome} está escalado em {q} lutas neste show (lutas {lutas}). Deixe-o em uma só ou confirme que é intencional.', en: '{nome} is booked in {q} matches on this show (matches {lutas}). Keep him in only one or confirm it is intentional.'},
+  brandFora:    {pt: '{nome} é da {brand}, que não participa deste show (luta {n}). Troque o lutador ou inclua a {brand} no evento.', en: '{nome} belongs to {brand}, which is not part of this show (match {n}). Swap the wrestler or add {brand} to the event.'},
+  semBrand:     {pt: '{nome} está na Free Agency e não pertence a nenhuma brand deste show (luta {n}). Contrate-o numa brand ou troque o lutador.', en: '{nome} is a free agent and belongs to no brand on this show (match {n}). Sign him to a brand or swap the wrestler.'},
+  push:         {pt: 'O push da semana da {brand} foi ignorado: {nomes} {verbo} fora do card. Coloque-os numa luta ou tire-os do push.', en: 'The {brand} weekly push was ignored: {nomes} {verbo} off the card. Book them in a match or remove them from the push.'},
+  titulo:       {pt: 'O campeão do {titulo} ({campeao}) não está na luta {n}. Coloque-o na luta ou tire o título da disputa.', en: 'The {titulo} champion ({campeao}) is not in match {n}. Add him to the match or take the title out of play.'},
+  semResultado: {pt: 'A luta {n} ({tipo}) está sem resultado oficial. Registre o vencedor (ou Empate) para finalizar.', en: 'Match {n} ({tipo}) has no official result. Record the winner (or Draw) to finish the show.'},
+  mix:          {pt: 'A luta {n} está marcada como {divisao}, mas inclui {nomes}. Troque o lutador ou confirme que é intencional.', en: 'Match {n} is set as {divisao} but includes {nomes}. Swap the wrestler or confirm it is intentional.'},
+  rumble:       {pt: 'A Royal Rumble precisa de 30 participantes e tem {q} (luta {n}). Complete as entradas.', en: 'The Royal Rumble needs 30 participants and has {q} (match {n}). Fill in the entries.'},
+  rivalidade:   {pt: '{nomes} é uma rivalidade ativa e não luta junto há {semanas} semanas. Considere colocá-los no card.', en: '{nomes} is an active feud with no match together for {semanas} weeks. Consider booking them on the card.'}
+};
+const vFmt = (key, vars, lang) => { const m = VALID_MSG[key]; let s = (m && (lang === 'en' ? m.en : m.pt)) || key; Object.keys(vars || {}).forEach(k => { s = s.split('{' + k + '}').join(String(vars[k])); }); return s; };
+const vBrands = show => (show && show.brands && show.brands.length) ? show.brands : (show && show.brand ? [show.brand] : []);
+const vParts = m => (m && m.participants) || [];
+
+const VALID_REGRAS = [
+  {id: 'removido', nivel: 'erro', run(show, c) {
+    const out = [];
+    (show.matches || []).forEach((m, i) => { if (vParts(m).some(id => !c.byId[id])) out.push({chave: 'rem:' + i, lutaId: i, vars: {n: i + 1}}); });
+    return out;
+  }},
+  {id: 'lesionado', nivel: 'aviso', forte: true, run(show, c) {
+    const out = [];
+    (show.matches || []).forEach((m, i) => vParts(m).forEach(id => {
+      const r = c.byId[id]; if (!r || r.status !== 'Lesionado') return;
+      const g = (m.groups || []).find(gr => gr.includes(id)), parc = g ? g.filter(x => x !== id).map(x => (c.byId[x] || {name: '?'}).name) : [];
+      out.push({chave: 'les:' + i + ':' + id, lutaId: i, lutadorId: id, forte: true, msg: parc.length ? 'lesionadoTag' : 'lesionado', vars: {nome: r.name, n: i + 1, parceiros: parc.join(' & ')}});
+    }));
+    return out;
+  }},
+  {id: 'dupla', nivel: 'erro', run(show, c) {
+    const onde = {}, out = [];
+    (show.matches || []).forEach((m, i) => {
+      if (VALID_MULTI.includes(m.matchType) || m.matchType === 'Promo') return;   // Rumble, Battle Royal e promos não contam
+      new Set(vParts(m)).forEach(id => (onde[id] = onde[id] || []).push(i));
+    });
+    Object.keys(onde).forEach(id => {
+      if (onde[id].length < 2) return;
+      const r = c.byId[id];
+      out.push({chave: 'dup:' + id, lutaId: onde[id][1], lutadorId: id, confirmavel: true, vars: {nome: r ? r.name : '?', q: onde[id].length, lutas: onde[id].map(x => x + 1).join(', ')}});
+    });
+    return out;
+  }},
+  {id: 'brandFora', nivel: 'aviso', run(show, c) {
+    const bs = vBrands(show), out = [];
+    (show.matches || []).forEach((m, i) => vParts(m).forEach(id => {
+      const r = c.byId[id]; if (!r || bs.includes(r.brand)) return;
+      out.push({chave: 'br:' + i + ':' + id, lutaId: i, lutadorId: id, msg: r.brand === 'Free Agency' ? 'semBrand' : 'brandFora', vars: {nome: r.name, brand: r.brand, n: i + 1}});
+    }));
+    return out;
+  }},
+  {id: 'push', nivel: 'aviso', run(show, c) {
+    if (show.type !== 'Show semanal' || show.completed) return [];   // o push da semana só existe para o próximo show semanal aberto
+    const noCard = new Set(); (show.matches || []).forEach(m => vParts(m).forEach(id => noCard.add(id)));
+    const out = [];
+    vBrands(show).forEach(b => {
+      const w = c.weeklyPush && c.weeklyPush[b]; if (!w || w.key !== show.id) return;
+      const fora = [], primeiro = [];
+      (w.singles || []).forEach(id => { if (!noCard.has(id)) { fora.push((c.byId[id] || {name: '?'}).name); primeiro.push(id); } });
+      (w.tags || []).forEach(tid => { const t = c.teamById[tid]; if (!t) return; if ((t.members || []).some(id => !noCard.has(id))) { fora.push(t.name); if (primeiro.length === 0 && t.members && t.members[0]) primeiro.push(t.members[0]); } });
+      if (fora.length) out.push({chave: 'push:' + b, lutadorId: primeiro[0], vars: {brand: b, nomes: fora.join(', '), verbo: fora.length === 1 ? (c.lang === 'en' ? 'is' : 'ficou') : (c.lang === 'en' ? 'are' : 'ficaram')}});
+    });
+    return out;
+  }},
+  {id: 'titulo', nivel: 'erro', run(show, c) {
+    const bs = vBrands(show), out = [];
+    (show.matches || []).forEach((m, i) => {
+      if (!m.title) return;
+      const t = (c.titles || []).find(x => x.name === m.title && bs.includes(x.brand)); if (!t || !t.champ) return;   // título vago não exige campeão
+      const parts = vParts(m), team = c.teamById[t.champ];
+      const faltam = team ? (team.members || []).filter(id => !parts.includes(id)).length > 0 : !parts.includes(t.champ);
+      if (faltam) out.push({chave: 'tit:' + i, lutaId: i, lutadorId: team ? undefined : t.champ, vars: {titulo: t.name, campeao: team ? team.name : (c.byId[t.champ] || {name: '?'}).name, n: i + 1}});
+    });
+    return out;
+  }},
+  {id: 'semResultado', nivel: 'erro', soFinalizar: true, run(show) {
+    const out = [];
+    (show.matches || []).forEach((m, i) => { if (m.matchType !== 'Promo' && !m.result) out.push({chave: 'res:' + i, lutaId: i, vars: {n: i + 1, tipo: m.matchType || 'Luta'}}); });
+    return out;
+  }},
+  {id: 'mix', nivel: 'aviso', run(show, c) {
+    const out = [];
+    (show.matches || []).forEach((m, i) => {
+      if (m.matchType === 'Promo' || m.division === 'Mix') return;   // escolher "Mix" no formulário já é marcar como intencional
+      const rs = vParts(m).map(id => c.byId[id]).filter(Boolean), alvo = ['Masculino', 'Feminino'].includes(m.division) ? m.division : null;
+      const fora = alvo ? rs.filter(r => r.division && r.division !== alvo) : (new Set(rs.map(r => r.division)).size > 1 ? rs.filter(r => r.division === 'Feminino') : []);
+      if (!fora.length) return;
+      out.push({chave: 'mix:' + vParts(m).slice().sort().join('+'), lutaId: i, lutadorId: fora[0].id, confirmavel: true, vars: {n: i + 1, divisao: m.division || (c.lang === 'en' ? 'single division' : 'uma divisão'), nomes: fora.map(r => r.name).join(', ')}});
+    });
+    return out;
+  }},
+  {id: 'rumble', nivel: 'erro', run(show) {
+    const out = [];
+    (show.matches || []).forEach((m, i) => { if (m.matchType === 'Royal Rumble') { const q = new Set(vParts(m)).size; if (q < 30) out.push({chave: 'rum:' + i, lutaId: i, vars: {n: i + 1, q}}); } });
+    return out;
+  }},
+  {id: 'rivalidade', nivel: 'dica', run(show, c) {
+    const wShow = typeof uWeek === 'function' ? uWeek(show.date) : null; if (wShow == null) return [];
+    const bs = vBrands(show), out = [], cards = show.matches || [];
+    (c.feuds || []).forEach(f => {
+      if (f.resolved) return;
+      const A = (f.sideA && f.sideA.length) ? f.sideA : (f.a ? [f.a] : []), Bs = (f.sideB && f.sideB.length) ? f.sideB : (f.b ? [f.b] : []);
+      const lado = id => A.includes(id) ? 'A' : Bs.includes(id) ? 'B' : (f.participants || []).includes(id) ? 'P:' + id : null;
+      const ids = [...new Set(A.concat(Bs, f.participants || []))]; if (ids.length < 2) return;
+      const juntos = m => { const ls = new Set(vParts(m).map(lado).filter(Boolean)); return ls.size >= 2; };
+      if (cards.some(juntos)) return;                                                                  // já estão no card
+      if (!ids.some(id => c.byId[id] && bs.includes(c.byId[id].brand))) return;                        // a rivalidade não é desta brand
+      const ativos = ids.filter(id => c.byId[id] && c.byId[id].status === 'Ativo'); if (ativos.length < 2) return;
+      let ultima = f.heatDesde == null ? null : f.heatDesde;
+      (c.shows || []).forEach(s => { if (s.id === show.id || !s.completed || !s.date) return; if ((s.matches || []).some(juntos)) { const w = uWeek(s.date); if (w != null && (ultima == null || w > ultima)) ultima = w; } });
+      if (ultima == null) return;
+      const sem = wShow - ultima; if (sem < VALID_SEMANAS_RIVALIDADE) return;
+      const nm = id => (c.byId[id] || {name: '?'}).name, nomes = (A.length && Bs.length) ? A.map(nm).join(' & ') + ' vs ' + Bs.map(nm).join(' & ') : ids.map(nm).join(' · ');
+      out.push({chave: 'feud:' + f.id, lutadorId: ids.find(id => c.byId[id]), vars: {nomes, semanas: sem}});
+    });
+    return out;
+  }}
+];
+
+/* validarCard(show, contexto) → lista de {id, regra, nivel, mensagem, lutaId, lutadorId, forte, confirmavel, confirmado}
+   contexto: {roster, teams, titles, feuds, shows, weeklyPush, lang, finalizar}. Função pura: não lê nem altera o estado do app.
+   Cada regra é um item independente de VALID_REGRAS: para criar uma nova, basta acrescentar {id, nivel, run(show, ctx)} + a mensagem em VALID_MSG. */
+function validarCard(show, ctx) {
+  ctx = ctx || {};
+  const c = {byId: {}, teamById: {}, titles: ctx.titles || [], feuds: ctx.feuds || [], shows: ctx.shows || [], weeklyPush: ctx.weeklyPush || {}, lang: ctx.lang === 'en' ? 'en' : 'pt'};
+  (ctx.roster || []).forEach(r => { c.byId[r.id] = r; }); (ctx.teams || []).forEach(t => { c.teamById[t.id] = t; });
+  const ack = new Set(show && show.vAck || []), res = [];
+  if (!show) return res;
+  VALID_REGRAS.forEach(regra => {
+    if (regra.soFinalizar && !ctx.finalizar) return;
+    let achados = []; try { achados = regra.run(show, c) || []; } catch (e) { achados = []; }
+    achados.forEach(a => {
+      const id = regra.id + ':' + a.chave;
+      res.push({id, regra: regra.id, nivel: regra.nivel, mensagem: vFmt(a.msg || regra.id, a.vars, c.lang), lutaId: a.lutaId == null ? null : a.lutaId, lutadorId: a.lutadorId || null, forte: !!a.forte, confirmavel: !!a.confirmavel, confirmado: !!a.confirmavel && ack.has(id)});
+    });
+  });
+  return res.sort((x, y) => (VALID_NIVEL[x.nivel] - VALID_NIVEL[y.nivel]) || ((x.lutaId == null ? 999 : x.lutaId) - (y.lutaId == null ? 999 : y.lutaId)));
+}
+/* erros pendentes bloqueiam; avisos pendentes pedem "Finalizar mesmo assim"; dicas nunca bloqueiam */
+function resumoValidacao(lista) {
+  const pend = n => lista.filter(x => x.nivel === n && !x.confirmado);
+  const erros = pend('erro'), avisos = pend('aviso'), dicas = pend('dica');
+  return {erros, avisos, dicas, bloqueia: erros.length > 0, pedeConfirmar: erros.length === 0 && avisos.length > 0};
+}
+/* VALID-CORE:END */
 
 const seed = () => ({roster:[], teams:[], brands: JSON.parse(JSON.stringify(DEF_BRANDS)), titles: ['Raw','SmackDown','NXT'].flatMap(b => N[b].split(',').map((n,j) => mkT(n,b,LV[j]))), factions:[], feuds:[], shows:[], year:{}, matchTypes:['Promo','Single','Tag Team','Triple Threat','Fatal 4-Way','Battle Royal','Royal Rumble','Ladder Match','Tables Match','TLC','Hell in a Cell','Steel Cage','No Holds Barred','Iron Man','Submission','Last Man Standing'], pushBoard:{suggestions:{men:[],women:[],tagMen:[],tagWomen:[]}, selected:{singles:[],tags:[]}, activeBonus:{singles:[],tags:[]}, lastPpvId:'', pending:false}, promoAdded:true});
 
@@ -2737,7 +2905,7 @@ function brandSide(){
   ${it('ranking','📊','Ranking')}
   <hr>${it('push','📈','Push pós-PPV')}${it('summary','📋','Resumo')}${isDev(B)?it('nxtcut','✂','Revisão da '+B):(devName()?it('downgrade','⬇','Downgrade → '+devName()):'')}
   <hr><button class="si" onclick="go('landing')"><span class="sic">↩</span><span>Todas as brands</span></button><button class="si" onclick="go('search')"><span class="sic">🔍</span><span>Busca</span></button><button class="si ${tab==='account'?'on':''}" onclick="go('account')"><span class="sic">⚙</span><span>Configurações</span></button>
-  <div class="sfoot"><div class="brand-mark">U<span>W</span></div><div>UNIVERSE DESK<br><small>v7.1</small></div></div>`;
+  <div class="sfoot"><div class="brand-mark">U<span>W</span></div><div>UNIVERSE DESK<br><small>v7.2</small></div></div>`;
 }
 function sideHtml(){
   if(B!=='Free Agency'&&BRTAB.includes(tab))return brandSide();
@@ -2749,7 +2917,7 @@ function sideHtml(){
   <hr>${BR3.map(b=>br(b,b)).join('')}<button class="si" onclick="go('brands')"><span class="sic">✎</span><span>Editar brands</span></button>
   <hr>${it(tab==='year',`openTab(B==='Free Agency'?BR3[0]:B,'year')`,'🕓','Histórico')}${it(tab==='search',"go('search')",'🔍','Busca')}${it(tab==='stories',"go('stories')",'📖','Rivalidades & Histórias')}${it(tab==='bk',"go('bk')",'💾','Backup')}${it(tab==='account',"go('account')",'⚙','Configurações')}
   <button class="si" onclick="setLang('${LANG==='en'?'pt':'en'}')"><span class="sic">🌐</span><span>${LANG==='en'?'Português':'English'}</span></button>
-  <div class="sfoot"><div class="brand-mark">U<span>W</span></div><div>UNIVERSE DESK<br><small>v7.1</small></div></div>`;
+  <div class="sfoot"><div class="brand-mark">U<span>W</span></div><div>UNIVERSE DESK<br><small>v7.2</small></div></div>`;
 }
 function homePanel(title,icon,body,foot,cls){return `<section class="hp ${cls||''}"><div class="hph"><span class="hic">${icon}</span>${title}</div><div class="hpb">${body}</div>${foot?`<div class="hpf">${foot}</div>`:''}</section>`;}
 function himg(r,cls){const n=r?r.name:'';return `<div class="${cls||'hav'}">${esc(initials(n))}${r&&r.photo?`<img src="${esc(r.photo)}" alt="" onerror="this.style.display='none'">`:''}</div>`;}
@@ -3137,7 +3305,7 @@ const V = {
     const wrestlers=S.roster.filter(r=>r.role==='Lutador'&&(!G.d||r.division===G.d)), managers=S.roster.filter(r=>r.role==='Manager'&&(!G.d||r.division===G.d));
     const teamsF=S.teams.filter(t=>!G.d||(t.members||[]).some(id=>(S.roster.find(r=>r.id===id)||{}).division===G.d)), facsF=S.factions.filter(f=>!G.d||S.roster.some(r=>r.faction===f.id&&r.division===G.d));
     const card=r=>{const title=carry(r.id).map(t=>t.name).join(', ')||'Sem título';const teams=teamFor(r.id).map(t=>t.name).join(', ')||'—';const faction=S.factions.find(f=>f.id===r.faction);return `<div class="rw">${selCb(r.id)}${avHtml(r,false)}<div style="flex:1;min-width:0"><span class="t">${esc(r.name)}</span><div class="m">${esc(r.brand)} · ${esc(title)}</div>${r.role==='Lutador'?idleTag(r.id)+chgChip(r.id):''}<div class="m">Tag Team: ${esc(teams)} · Facção: ${esc(faction?faction.name:'—')}</div></div><span class="sp"></span>${tag(popularity(r.id)+'%')}</div>`;};
-    return `<div class="card"><div class="sh">ROSTER GLOBAL · VISÃO GERAL</div><div class="m">Todos os personagens por divisão. Toque em um personagem para abrir o perfil completo e editar (nome, brand, status, foto, etc.).</div><div class="g" style="margin-top:12px"><div><b>${wrestlers.length}</b><div class="m">Wrestlers</div></div><div><b>${managers.length}</b><div class="m">Managers</div></div><div><b>${teamsF.length}</b><div class="m">Tag Teams</div></div><div><b>${facsF.length}</b><div class="m">Facções</div></div></div></div>${G.r==='Manager'||G.d==='Feminino'?'':`<section class="sec" style="--c:#e11d2e"><div class="sh">HOMENS</div>${wrestlers.filter(r=>r.division==='Masculino').length?wrestlers.filter(r=>r.division==='Masculino').sort(sorter(G.o)).map(r=>profileCard(r,true)).join(''):em('Nenhum wrestler masculino cadastrado.')}</section>`}${G.r==='Manager'||G.d==='Masculino'?'':`<section class="sec" style="--c:#d94f9b"><div class="sh">MULHERES</div>${wrestlers.filter(r=>r.division==='Feminino').length?wrestlers.filter(r=>r.division==='Feminino').sort(sorter(G.o)).map(r=>profileCard(r,true)).join(''):em('Nenhuma wrestler feminina cadastrada.')}</section>`}${G.r==='Manager'?'':`<section class="sec"><div class="sh">TAG TEAMS</div>${teamsF.length?teamsF.map(t=>`<div class="rw"><div><span class="t">${esc(t.name)}</span><div class="m">Brand da equipe: ${esc(t.brand)} · ${(t.members||[]).map(nm).map(esc).join(' / ')||'Sem membros'}</div></div></div>`).join(''):em('Nenhuma tag team cadastrada.')}</section>`}${G.r==='Manager'?'':`<section class="sec"><div class="sh">FACÇÕES</div>${facsF.length?facsF.map(f=>`<div class="rw"><div><span class="t">${esc(f.name)}</span><div class="m">Brand: ${esc(f.brand)} · ${esc(f.tipo||'Stable')} · ${esc(S.roster.filter(r=>r.faction===f.id).map(r=>r.name).join(', ')||'Sem membros')}</div></div></div>`).join(''):em('Nenhuma facção cadastrada.')}</section>`}${G.r==='Lutador'?'':`<section class="sec"><div class="sh">MANAGERS</div>${managers.length?managers.slice().sort(sorter(G.o)).map(r=>profileCard(r,true)).join(''):em('Nenhum manager cadastrado.')}</section>`}${filterMenu('g','#35c9a5')}`;
+    return `<div class="card"><div class="sh">ROSTER GLOBAL · VISÃO GERAL</div><div class="m">Todos os personagens por divisão. Toque em um personagem para abrir o perfil completo e editar (nome, brand, status, foto, etc.).</div><div class="row" style="margin-top:10px;gap:8px;flex-wrap:wrap"><button class="add vdanger" onclick="resetGlobalRoster()">${VT('↺ Redefinir roster (todos para Free Agency)','↺ Reset roster (everyone to Free Agency)')}</button></div><div class="g" style="margin-top:12px"><div><b>${wrestlers.length}</b><div class="m">Wrestlers</div></div><div><b>${managers.length}</b><div class="m">Managers</div></div><div><b>${teamsF.length}</b><div class="m">Tag Teams</div></div><div><b>${facsF.length}</b><div class="m">Facções</div></div></div></div>${G.r==='Manager'||G.d==='Feminino'?'':`<section class="sec" style="--c:#e11d2e"><div class="sh">HOMENS</div>${wrestlers.filter(r=>r.division==='Masculino').length?wrestlers.filter(r=>r.division==='Masculino').sort(sorter(G.o)).map(r=>profileCard(r,true)).join(''):em('Nenhum wrestler masculino cadastrado.')}</section>`}${G.r==='Manager'||G.d==='Masculino'?'':`<section class="sec" style="--c:#d94f9b"><div class="sh">MULHERES</div>${wrestlers.filter(r=>r.division==='Feminino').length?wrestlers.filter(r=>r.division==='Feminino').sort(sorter(G.o)).map(r=>profileCard(r,true)).join(''):em('Nenhuma wrestler feminina cadastrada.')}</section>`}${G.r==='Manager'?'':`<section class="sec"><div class="sh">TAG TEAMS</div>${teamsF.length?teamsF.map(t=>`<div class="rw"><div><span class="t">${esc(t.name)}</span><div class="m">Brand da equipe: ${esc(t.brand)} · ${(t.members||[]).map(nm).map(esc).join(' / ')||'Sem membros'}</div></div></div>`).join(''):em('Nenhuma tag team cadastrada.')}</section>`}${G.r==='Manager'?'':`<section class="sec"><div class="sh">FACÇÕES</div>${facsF.length?facsF.map(f=>`<div class="rw"><div><span class="t">${esc(f.name)}</span><div class="m">Brand: ${esc(f.brand)} · ${esc(f.tipo||'Stable')} · ${esc(S.roster.filter(r=>r.faction===f.id).map(r=>r.name).join(', ')||'Sem membros')}</div></div></div>`).join(''):em('Nenhuma facção cadastrada.')}</section>`}${G.r==='Lutador'?'':`<section class="sec"><div class="sh">MANAGERS</div>${managers.length?managers.slice().sort(sorter(G.o)).map(r=>profileCard(r,true)).join(''):em('Nenhum manager cadastrado.')}</section>`}${filterMenu('g','#35c9a5')}`;
   },
   titles() {
     const ts = S.titles.filter(t => t.brand == B), t = ts.find(x => x.id == SEL[B]) || ts[0];ts.forEach(x=>{x.rank=(x.rank||[]).filter(id=>id!==x.champ&&!!person(id));x.rank.sort((a,b)=>popularity(b)-popularity(a));});
@@ -3265,8 +3433,8 @@ const V = {
     <div class="card"><div class="sh">ROYAL RUMBLE</div><div class="m">Cria o evento especial para as duas Rumbles (masculina e feminina), cada uma com 30 participantes; depois adicione cada luta selecionando a divisão correspondente. Os vencedores representam o desafiante da WrestleMania.</div><div class="row" style="margin-top:10px"><input id="rumbleDate" type="date"><button class="add" onclick="createRumble()">Criar Royal Rumble</button></div></div>
     <div class="card"><div class="sh">TIPOS DE LUTA</div><div class="row"><input id="newType" class="f" placeholder="Novo tipo de luta"><button class="add" onclick="addMatchType()">Adicionar tipo</button></div><div class="chips" style="margin-top:10px">${S.matchTypes.map(t=>`<span class="tag">${esc(t)} <button class="x" onclick="delMatchType(${JSON.stringify(t).replace(/"/g,'&quot;')})">×</button></span>`).join('')}</div></div>`+
     (l.length?`<div class="row" style="gap:8px;margin:4px 0 8px"><button class="add" onclick="minAllShows(true)">▾ Minimizar todos</button><button class="add" onclick="minAllShows(false)">▸ Expandir todos</button></div>`+l.sort((a,b)=>(a.date||'').localeCompare(b.date||'')).map(s=>`<div class="card" id="show-${s.id}"><div class="row"><div><div class="t">${esc(s.name)}</div><div class="m">${s.type}${s.date?' · '+fmtBR(s.date)+' ('+dow(s.date)+')':' · sem data'} · ${brandsFor(s).join(' / ')}</div></div><span class="sp"></span><input type="date" value="${s.date||''}" title="Alterar a data deste show" onchange="st('shows','${s.id}','date',this.value,1)" style="max-width:150px">${tag(s.completed?'Concluído':'Em booking',s.completed?'face':'')}${s.completed&&showAvg(s)?tag('Média do show: '+starAvgTxt(showAvg(s).avg)+' ('+showAvg(s).n+(showAvg(s).n===1?' luta':' lutas')+')','face'):''}<button class="add" type="button" onclick="toggleMinShow('${s.id}')" style="padding:6px 10px">${MINS.has(s.id)?'▸ Expandir':'▾ Minimizar'}</button><button class="x" onclick="del('shows','${s.id}')">✕</button></div>
-      ${MINS.has(s.id)?miniShow(s):`<div>${showBoard(s)}${s.matches.map((m,i)=>`<div class="card mcard" data-sid="${s.id}" data-mi="${i}" style="margin-top:10px;margin-bottom:8px"><div class="row"><span class="dh" title="Arraste para reordenar" onpointerdown="dragStart(event,'${s.id}',${i})">⠿</span><span class="m">${i+1}.</span><div><div class="t">${esc(m.matchType||'Luta')} · ${esc(m.division||'Mix')}</div><div class="m">${esc(matchLine(m))}</div></div><span class="sp"></span>${typeof m.stars==='number'?tag(starTxt(m.stars),'face'):''}${m.title?tag('🏆 '+m.title,'face'):''}<button class="x mv" title="Subir" onclick="moveMatch('${s.id}',${i},${i-1})">▲</button><button class="x mv" title="Descer" onclick="moveMatch('${s.id}',${i},${i+1})">▼</button>${m.feudId&&S.feuds.some(f=>f.id===m.feudId)?`<span class="tag">🔥 Rivalidade criada</span>`:`<button class="x" onclick="feudFromMatch('${s.id}',${i})">🔥 Criar rivalidade</button>`}<button class="x" onclick="delMatch('${s.id}',${i})">Remover</button></div><div class="g" style="margin-top:8px">${fld('Resultado oficial',`<select onchange="setMatchResult('${s.id}',${i},this.value)"><option value="">Não registrado</option>${resultOpts(m)}<option value="__draw" ${m.result==='Empate'?'selected':''}>Empate</option></select>`)}${m.matchType==='Promo'?'':fld('Estrelas da luta (0–5)',`<select onchange="setMatchStars('${s.id}',${i},this.value)"><option value="">Sem nota</option>${STAR_STEPS.map(v=>`<option value="${v}" ${m.stars===v?'selected':''}>${starTxt(v)}</option>`).join('')}</select>`)}${fld('Notas da luta',`<input value="${esc(m.notes||'')}" placeholder="Finalização, interferência, momento-chave..." onchange="matchEdit('${s.id}',${i},'notes',this.value)">`)}</div></div>`).join('')}
-      ${s.completed?showImpactCard(s):''}<div class="card" style="margin-top:12px"><div class="row" style="flex-wrap:wrap;gap:6px"><div class="sh" style="margin:0">PRÉ-VISUALIZAÇÃO DO CARD</div><span class="sp"></span><button class="add pvbtn" data-m="poster" onclick="setPrev('poster')">🖼 Pôster</button><button class="add pvbtn" data-m="lista" onclick="setPrev('lista')">☰ Lista</button></div><div id="prev${s.id}">${cardPreviewHtml(s,null)}</div></div>${s.rumble?'':`<div class="row" style="margin-top:10px;flex-wrap:wrap;gap:8px"><button class="add" onclick="suggestMatch('${s.id}')">💡 Sugerir luta</button><span class="m" id="sugg${s.id}"></span></div>`}${s.rumble?rumbleForm(s.id,'Masculino')+rumbleForm(s.id,'Feminino'):`<div id="matchForm${s.id}">${matchForm(s.id)}</div>`}<label class="fl" style="margin-top:10px"><span class="m">Notas do show / plano do booker</span><textarea rows="2" placeholder="Promos, segmentos, decisões para as histórias..." onchange="st('shows','${s.id}','notes',this.value)">${esc(s.notes||'')}</textarea></label><div class="row" style="margin-top:10px;gap:8px;flex-wrap:wrap"><button class="add" onclick="completeShow('${s.id}')">${s.completed?'Reabrir show':'Marcar show concluído'}</button>${s.completed?`<button class="add" onclick="archiveShow('${s.id}')">📦 Arquivar este show</button>`:''}</div></div>`}</div>`).join(''):em('Nenhum evento ainda. Crie um card ou gere a semana padrão.'))+archiveSection(B);
+      ${MINS.has(s.id)?miniShow(s):`<div>${showBoard(s)}${s.matches.map((m,i)=>`<div class="card mcard" data-sid="${s.id}" data-mi="${i}" style="margin-top:10px;margin-bottom:8px"><div class="row"><span class="dh" title="Arraste para reordenar" onpointerdown="dragStart(event,'${s.id}',${i})">⠿</span><span class="m">${i+1}.</span><div><div class="t">${esc(m.matchType||'Luta')} · ${esc(m.division||'Mix')}</div><div class="m">${esc(matchLine(m))}</div></div>${vBadgeFor(s,i)}<span class="sp"></span>${typeof m.stars==='number'?tag(starTxt(m.stars),'face'):''}${m.title?tag('🏆 '+m.title,'face'):''}<button class="x mv" title="Subir" onclick="moveMatch('${s.id}',${i},${i-1})">▲</button><button class="x mv" title="Descer" onclick="moveMatch('${s.id}',${i},${i+1})">▼</button>${m.feudId&&S.feuds.some(f=>f.id===m.feudId)?`<span class="tag">🔥 Rivalidade criada</span>`:`<button class="x" onclick="feudFromMatch('${s.id}',${i})">🔥 Criar rivalidade</button>`}<button class="x" onclick="delMatch('${s.id}',${i})">Remover</button></div><div class="g" style="margin-top:8px">${fld('Resultado oficial',`<select onchange="setMatchResult('${s.id}',${i},this.value)"><option value="">Não registrado</option>${resultOpts(m)}<option value="__draw" ${m.result==='Empate'?'selected':''}>Empate</option></select>`)}${m.matchType==='Promo'?'':fld('Estrelas da luta (0–5)',`<select onchange="setMatchStars('${s.id}',${i},this.value)"><option value="">Sem nota</option>${STAR_STEPS.map(v=>`<option value="${v}" ${m.stars===v?'selected':''}>${starTxt(v)}</option>`).join('')}</select>`)}${fld('Notas da luta',`<input value="${esc(m.notes||'')}" placeholder="Finalização, interferência, momento-chave..." onchange="matchEdit('${s.id}',${i},'notes',this.value)">`)}</div></div>`).join('')}
+      ${s.completed?showImpactCard(s):''}<div class="card" style="margin-top:12px"><div class="row" style="flex-wrap:wrap;gap:6px"><div class="sh" style="margin:0">PRÉ-VISUALIZAÇÃO DO CARD</div><span class="sp"></span><button class="add pvbtn" data-m="poster" onclick="setPrev('poster')">🖼 Pôster</button><button class="add pvbtn" data-m="lista" onclick="setPrev('lista')">☰ Lista</button></div><div id="prev${s.id}">${cardPreviewHtml(s,null)}</div></div>${s.rumble?'':`<div class="row" style="margin-top:10px;flex-wrap:wrap;gap:8px"><button class="add" onclick="suggestMatch('${s.id}')">💡 Sugerir luta</button><span class="m" id="sugg${s.id}"></span></div>`}${s.rumble?rumbleForm(s.id,'Masculino')+rumbleForm(s.id,'Feminino'):`<div id="matchForm${s.id}">${matchForm(s.id)}</div>`}${reviewPanel(s)}<label class="fl" style="margin-top:10px"><span class="m">Notas do show / plano do booker</span><textarea rows="2" placeholder="Promos, segmentos, decisões para as histórias..." onchange="st('shows','${s.id}','notes',this.value)">${esc(s.notes||'')}</textarea></label><div class="row" style="margin-top:10px;gap:8px;flex-wrap:wrap"><button class="add" onclick="tryComplete('${s.id}')">${s.completed?'Reabrir show':'Marcar show concluído'}</button>${s.completed?`<button class="add" onclick="archiveShow('${s.id}')">📦 Arquivar este show</button>`:''}</div></div>`}</div>`).join(''):em('Nenhum evento ainda. Crie um card ou gere a semana padrão.'))+archiveSection(B);
   },
 
 
@@ -3357,6 +3525,8 @@ const V = {
       <textarea id="bk" rows="9">${esc(JSON.stringify(S))}</textarea>
       <div class="row" style="margin-top:10px"><button class="add" onclick="exportBackup()">Baixar backup (.json)</button><button class="add" onclick="imp()">Importar backup (texto colado)</button><button class="add" onclick="pickImport()">Importar arquivo (.json)</button><input id="impf" type="file" accept="*/*" style="display:none" onchange="impFile(this)"><span class="m" id="msg"></span></div>
     </div>
+    <div class="card"><div class="t">${VT('Backup só dos lutadores','Wrestlers-only backup')}</div><div class="m" style="margin:6px 0 10px">${VT('Guarda apenas o elenco de lutadores (nome, foto, brand, alinhamento, card, status, popularidade e recorde). Não inclui títulos, shows, rivalidades, tag teams nem facções. Use para levar seu elenco para um Novo jogo. Ao importar, ninguém é apagado: lutadores novos são adicionados e os que já existem são atualizados.','Saves only the wrestler roster (name, photo, brand, alignment, card, status, popularity and record). It does not include titles, shows, feuds, tag teams or factions. Use it to carry your roster into a New game. Importing never deletes anyone: new wrestlers are added and existing ones are updated.')}</div><div class="row" style="gap:8px;flex-wrap:wrap"><button class="add" onclick="exportRosterBackup()">${VT('Baixar lutadores (.json)','Download wrestlers (.json)')}</button><button class="add" onclick="pickRosterImport()">${VT('Importar lutadores (.json)','Import wrestlers (.json)')}</button><input id="impr" type="file" accept="*/*" style="display:none" onchange="impRosterFile(this)"></div></div>
+    <div class="card" style="border-color:#c0392b"><div class="t">${VT('Novo jogo','New game')}</div><div class="m" style="margin:6px 0 10px">${VT('Apaga o universo atual e volta ao padrão de início (brands e títulos originais, sem lutadores). Pede confirmação dupla e guarda uma cópia de segurança nas cópias automáticas abaixo.','Deletes the current universe and returns to the starting default (original brands and titles, no wrestlers). Asks for double confirmation and keeps a safety copy in the automatic copies below.')}</div><div class="row"><button class="add vdanger" onclick="newGame()">${VT('Novo jogo','New game')}</button></div></div>
     <div class="card"><div class="t">Cópias automáticas (neste aparelho)</div><div class="m" style="margin:6px 0 10px">O app guarda sozinho as últimas 3 versões (no máx. 1 a cada 30 min) + cópias de segurança feitas antes de importar/restaurar.</div><div class="row" style="margin-bottom:8px"><button class="add" onclick="restoreLatestAuto()">Restaurar último backup automático</button></div><div id="snapList"></div></div>`;
   }
 };
@@ -3464,7 +3634,7 @@ function showBoard(s){
   const promos=ms.filter(m=>m.matchType==='Promo').length,av=showAvg(s);
   return `<div class="board"><div class="boardh"><div><div class="boardt">BOOKE SEU SHOW ${esc(brandsFor(s)[0].toUpperCase())}</div><div class="m">Monte o card do seu show e prepare um espetáculo inesquecível!</div></div><div class="row" style="gap:8px;flex-wrap:wrap">${s.date?`<span class="hdt">📅 ${esc(weekLabel(s.date))}</span>`:''}<button class="add red" style="width:auto;margin:0;padding:9px 16px" onclick="openBuilder('${s.id}')">🎬 Montar luta</button></div></div>
   <div class="boardb"><div class="boardf">${tabs}</div><div class="boardl">${rows||em('Nenhuma luta neste filtro. Use "Montar luta".')}</div>
-  <div class="boardr" style="--c:${bc}"><div class="hph" style="margin:-12px -12px 10px">RESUMO DO SHOW</div><div class="boardwm">${wordmark(brandsFor(s)[0])}</div><div class="rw"><span>Total de lutas</span><span class="sp"></span><b>${ms.length}</b></div><div class="rw"><span>Promoções</span><span class="sp"></span><b>${promos}</b></div><div class="rw"><span>Lutas</span><span class="sp"></span><b>${ms.length-promos}</b></div><div class="m" style="text-align:center;margin-top:10px">Avaliação prevista</div><div style="text-align:center;font-weight:800;color:#f4c95d">${av?esc(starAvgTxt(av.avg)):'Sem notas'}</div><button class="add red" onclick="completeShow('${s.id}')">${s.completed?'Reabrir show':'Confirmar show'}</button></div></div></div>`;
+  <div class="boardr" style="--c:${bc}"><div class="hph" style="margin:-12px -12px 10px">RESUMO DO SHOW</div><div class="boardwm">${wordmark(brandsFor(s)[0])}</div><div class="rw"><span>Total de lutas</span><span class="sp"></span><b>${ms.length}</b></div><div class="rw"><span>Promoções</span><span class="sp"></span><b>${promos}</b></div><div class="rw"><span>Lutas</span><span class="sp"></span><b>${ms.length-promos}</b></div><div class="m" style="text-align:center;margin-top:10px">Avaliação prevista</div><div style="text-align:center;font-weight:800;color:#f4c95d">${av?esc(starAvgTxt(av.avg)):'Sem notas'}</div><button class="add red" onclick="tryComplete('${s.id}')">${s.completed?'Reabrir show':'Confirmar show'}</button></div></div></div>`;
 }
 let BLD=null;
 const BT_IC={'Promo':'🎤','Single':'🥊','Tag Team':'🤝','Triple Threat':'🔺','Fatal 4-Way':'✖','Battle Royal':'👥','Ladder Match':'🪜','Tables Match':'🪑','TLC':'🛠','Hell in a Cell':'🔒','Steel Cage':'⛓','No Holds Barred':'🔥','Iron Man':'⏱','Submission':'🔗','Last Man Standing':'🔟'};
@@ -4130,6 +4300,162 @@ function draw() {
   document.querySelectorAll('.pvbtn').forEach(b=>b.style.outline=b.dataset.m===PREVMODE?'2px solid var(--ac)':'');
   updSaveWarn();
   if(LANG==='en'){startTr();trAll();}
+}
+
+/* ===== v7.2: validações do card, backup só dos lutadores, Novo jogo e redefinição do roster ===== */
+const VT = (pt, en) => LANG === 'en' ? en : pt;
+function vToast(t) { const n = document.createElement('div'); n.id = 'impactToast'; n.textContent = t; n.onclick = () => n.remove(); document.body.appendChild(n); setTimeout(() => n.remove(), 5000); }
+function vCtx(s, fin) { return {roster: S.roster, teams: S.teams, titles: S.titles, feuds: S.feuds, shows: S.shows, weeklyPush: S.weeklyPush || {}, lang: LANG, finalizar: !!fin}; }
+function vIssues(s, fin) { try { return validarCard(s, vCtx(s, fin)); } catch (e) { console.error('validarCard', e); return []; } }
+let _vMem = null;   // guarda o resultado só durante o desenho da tela (evita recalcular a cada luta)
+function vMem(s) { if (_vMem && _vMem.sid === s.id) return _vMem.l; const l = vIssues(s, false); _vMem = {sid: s.id, l}; Promise.resolve().then(() => { _vMem = null; }); return l; }
+const V_ICON = {erro: '⛔', aviso: '⚠️', dica: '💡'};
+function vBadgeFor(s, i) {
+  if (s.completed) return '';
+  const l = vMem(s).filter(x => x.lutaId === i && !x.confirmado); if (!l.length) return '';
+  const n = l.some(x => x.nivel === 'erro') ? 'erro' : l.some(x => x.nivel === 'aviso') ? 'aviso' : 'dica';
+  return `<button class="x vbadge ${n}" title="${esc(l.map(x => x.mensagem).join('\n'))}" aria-label="${esc(l.length + ' · ' + l[0].mensagem)}" onclick="vPanelGo('${s.id}')">${V_ICON[n]}${l.length > 1 ? ' ' + l.length : ''}</button>`;
+}
+function vRow(sid, x, modal) {
+  const go = `vGo('${sid}',${x.lutaId == null ? -1 : x.lutaId},'${x.lutadorId || ''}'${modal ? ',true' : ''})`;
+  const rot = x.confirmado ? VT('Desfazer confirmação', 'Undo confirmation') : (x.nivel === 'erro' ? VT('Confirmar mesmo assim', 'Confirm anyway') : VT('É intencional', 'It is intentional'));
+  const btn = x.confirmavel ? `<button class="x" onclick="event.stopPropagation();vAck('${sid}','${x.id}'${modal ? ',true' : ''})">${rot}</button>` : '';
+  return `<div class="vrow ${x.nivel}${x.confirmado ? ' ok' : ''}" role="button" tabindex="0" onclick="${go}" onkeydown="if(event.key==='Enter')this.click()"><span class="vic">${x.confirmado ? '✅' : V_ICON[x.nivel]}</span><span class="vmsg">${esc(x.mensagem)}</span>${btn}</div>`;
+}
+function vGroups(sid, lista, modal) {
+  const g = [['erro', VT('Erros: bloqueiam a finalização', 'Errors: block finishing')], ['aviso', VT('Avisos: pedem confirmação', 'Warnings: need confirmation')], ['dica', VT('Dicas', 'Tips')]];
+  let h = '';
+  g.forEach(([n, t]) => { const it = lista.filter(x => x.nivel === n && !x.confirmado); if (it.length) h += `<div class="vgh ${n}">${t} (${it.length})</div>` + it.map(x => vRow(sid, x, modal)).join(''); });
+  const ok = lista.filter(x => x.confirmado);
+  if (ok.length) h += `<div class="vgh">${VT('Confirmados por você', 'Confirmed by you')} (${ok.length})</div>` + ok.map(x => vRow(sid, x, modal)).join('');
+  return h;
+}
+function reviewPanel(s) {
+  if (s.completed) return '';   // show finalizado: a revisão roda de novo ao reabrir e finalizar
+  const l = vMem(s);
+  return `<div class="card vpanel" id="vpanel${s.id}" style="margin-top:12px"><div class="sh" style="margin:0 0 6px">${VT('REVISÃO DO CARD', 'CARD REVIEW')}</div>${l.length ? vGroups(s.id, l, false) : `<div class="m">✅ ${VT('Nenhum problema encontrado no card.', 'No issues found on the card.')}</div>`}<div class="m" style="margin-top:8px">${VT('Toque numa mensagem para ir até a luta ou o lutador. Os resultados das lutas são conferidos ao finalizar o show.', 'Tap a message to jump to the match or wrestler. Match results are checked when you finish the show.')}</div></div>`;
+}
+function vPanelGo(sid) { const e = $('vpanel' + sid); if (e) { e.scrollIntoView({behavior: 'smooth', block: 'center'}); e.classList.add('vflash'); setTimeout(() => e.classList.remove('vflash'), 1800); } }
+function vGo(sid, i, wid, modal) {
+  if (modal) vModalClose();
+  if (i >= 0) { const el = document.querySelector('.mcard[data-sid="' + sid + '"][data-mi="' + i + '"]'); if (el) { el.scrollIntoView({behavior: 'smooth', block: 'center'}); el.classList.add('vflash'); setTimeout(() => el.classList.remove('vflash'), 1800); return; } }
+  if (wid) openWrestler(wid);
+}
+function vAck(sid, key, modal) {
+  const s = S.shows.find(x => x.id === sid); if (!s) return;
+  s.vAck = s.vAck || []; const k = s.vAck.indexOf(key); if (k >= 0) s.vAck.splice(k, 1); else s.vAck.push(key);
+  save(); draw(); if (modal) vModalOpen(sid);
+}
+function vModalClose() { const e = $('vmodal'); if (e) e.remove(); }
+function vModalOpen(sid) {
+  const s = S.shows.find(x => x.id === sid); if (!s) return;
+  const l = vIssues(s, true), r = resumoValidacao(l); vModalClose();
+  const d = document.createElement('div'); d.id = 'vmodal'; d.className = 'vmodal'; d.setAttribute('role', 'dialog'); d.setAttribute('aria-modal', 'true');
+  const topo = r.bloqueia ? VT('Corrija os erros (ou confirme os que permitem confirmação) para finalizar o show.', 'Fix the errors (or confirm the ones that allow it) to finish the show.') : VT('Há avisos no card. Você pode corrigir ou finalizar mesmo assim.', 'There are warnings on the card. You can fix them or finish anyway.');
+  d.innerHTML = `<div class="vbox"><div class="sh" style="margin:0 0 4px">${VT('REVISÃO DO CARD', 'CARD REVIEW')}</div><div class="m" style="margin-bottom:8px">${topo}</div>${vGroups(sid, l, true)}<div class="row" style="margin-top:12px;gap:8px;flex-wrap:wrap"><button class="add" onclick="vModalClose()">${VT('Voltar e corrigir', 'Go back and fix')}</button>${r.bloqueia ? '' : `<button class="add vgo" onclick="vFinish('${sid}')">${VT('Finalizar mesmo assim', 'Finish anyway')}</button>`}</div></div>`;
+  d.addEventListener('click', e => { if (e.target === d) vModalClose(); });
+  document.body.appendChild(d);
+}
+document.addEventListener('keydown', e => { if (e.key === 'Escape') vModalClose(); });
+function vFinish(sid) { vModalClose(); completeShow(sid); }
+function tryComplete(sid) {
+  const s = S.shows.find(x => x.id === sid); if (!s) return;
+  if (s.completed) { completeShow(sid); return; }   // reabrir não precisa de revisão
+  const r = resumoValidacao(vIssues(s, true));
+  if (!r.bloqueia && !r.pedeConfirmar) { completeShow(sid); return; }   // só dicas (ou nada): conclui direto
+  vModalOpen(sid);
+}
+
+/* ----- Backup só dos lutadores ----- */
+function rosterBackupPayload() {
+  const lut = S.roster.filter(r => r.role === 'Lutador').map(r => JSON.parse(JSON.stringify(r)));
+  return {app: 'UniverseDesk', tipo: 'lutadores', versao: 1, exportadoEm: new Date().toISOString(), total: lut.length, lutadores: lut};
+}
+function exportRosterBackup() {
+  const p = rosterBackupPayload(); if (!p.total) { alert(VT('Não há lutadores para exportar.', 'There are no wrestlers to export.')); return; }
+  const name = 'UniverseDesk_Lutadores_' + dstr(new Date()) + '.json', txt = JSON.stringify(p, null, 2);
+  if (window.AndroidApp && AndroidApp.saveFile) { try { AndroidApp.saveFile(name, 'application/json', txt); vToast('✅ ' + VT('Lutadores salvos: ', 'Wrestlers saved: ') + p.total); return; } catch (e) {} }
+  const url = URL.createObjectURL(new Blob([txt], {type: 'application/json'}));
+  const a = document.createElement('a'); a.href = url; a.download = name; document.body.appendChild(a); a.click(); a.remove();
+  setTimeout(() => URL.revokeObjectURL(url), 1000);
+  vToast('✅ ' + p.total + VT(' lutadores baixados: ', ' wrestlers downloaded: ') + name);
+}
+function parseRosterBackup(txt) {
+  txt = String(txt == null ? '' : txt).replace(/^\uFEFF/, '').trim();
+  let o = JSON.parse(txt); if (typeof o === 'string') o = JSON.parse(o);
+  const so = r => r && typeof r === 'object' && (!r.role || r.role === 'Lutador');
+  let lista = null;
+  if (Array.isArray(o)) lista = o.filter(so);
+  else if (o && Array.isArray(o.lutadores)) lista = o.lutadores.filter(so);
+  else if (o && Array.isArray(o.roster)) lista = o.roster.filter(so);   // também aceita um backup completo
+  else for (const k of ['S', 'data', 'state', 'universe', 'backup']) if (o && o[k] && Array.isArray(o[k].roster)) { lista = o[k].roster.filter(so); break; }
+  if (!lista) throw new Error(VT('não encontrei a lista de lutadores no arquivo', 'could not find the wrestler list in the file'));
+  lista = lista.filter(r => String(r.name || '').trim());
+  if (!lista.length) throw new Error(VT('o arquivo não tem nenhum lutador', 'the file has no wrestlers'));
+  return lista;
+}
+function importRosterBackup(txt) {
+  let lista; try { lista = parseRosterBackup(txt); } catch (e) { alert(VT('Arquivo inválido: ', 'Invalid file: ') + (e && e.message || e)); return; }
+  const norm = n => String(n || '').trim().toLowerCase();
+  const acha = r => S.roster.find(x => x.role === 'Lutador' && r.id && x.id === r.id) || S.roster.find(x => x.role === 'Lutador' && norm(x.name) === norm(r.name));
+  let novos = 0, atual = 0; lista.forEach(r => acha(r) ? atual++ : novos++);
+  if (!confirm(VT('Importar ' + lista.length + ' lutadores?\n\n• Novos: ' + novos + '\n• Já existem (serão atualizados): ' + atual + '\n\nNada será apagado. Títulos, shows, rivalidades, tag teams e facções não mudam. Uma cópia de segurança fica em Backup > cópias automáticas.', 'Import ' + lista.length + ' wrestlers?\n\n• New: ' + novos + '\n• Already exist (will be updated): ' + atual + '\n\nNothing will be deleted. Titles, shows, feuds, tag teams and factions do not change. A safety copy is kept under Backup > automatic copies.'))) return;
+  takeSnap('import').then(() => {
+    lista.forEach(src => {
+      const r = JSON.parse(JSON.stringify(src)); r.role = 'Lutador'; r.name = String(r.name).trim();
+      if (!BRS.includes(r.brand)) r.brand = 'Free Agency';
+      if (!DIV.includes(r.division)) r.division = 'Masculino';
+      if (r.manager && !S.roster.some(x => x.id === r.manager)) r.manager = '';
+      if (r.faction && !S.factions.some(f => f.id === r.faction)) r.faction = '';
+      r.stats = r.stats || {wins: 0, losses: 0, draws: 0}; r.alignment = r.alignment || 'Tweener'; r.origin = r.origin || 'Não definido';
+      if (r.popAdj == null) r.popAdj = 0; if (r.photo == null) r.photo = '';
+      const ex = acha(r);
+      if (ex) { const id = ex.id, brand = ex.brand, campeao = carry(ex.id).length > 0; Object.assign(ex, r); ex.id = id; if (campeao) ex.brand = brand; }   // campeão atual não muda de brand
+      else { if (!r.id || S.roster.some(x => x.id === r.id)) r.id = uid(); S.roster.push(r); }
+    });
+    save(); draw(); vToast('✅ ' + VT('Lutadores importados: ', 'Wrestlers imported: ') + lista.length);
+  }).catch(e => { console.error(e); alert(VT('Erro ao importar: ', 'Import error: ') + (e && e.message || e)); });
+}
+let IMPORT_MODE = 'full';
+function impRosterFile(inp) {
+  const f = inp && inp.files && inp.files[0]; if (!f) return;
+  const r = new FileReader(); r.onload = () => importRosterBackup(String(r.result));
+  r.onerror = () => alert(VT('Não consegui ler o arquivo.', 'Could not read the file.')); r.readAsText(f); inp.value = '';
+}
+function pickRosterImport() { if (window.AndroidApp && AndroidApp.pickFile) { IMPORT_MODE = 'roster'; AndroidApp.pickFile(); } else $('impr').click(); }
+window.onNativeImport = function (txt) { if (IMPORT_MODE === 'roster') { IMPORT_MODE = 'full'; importRosterBackup(txt); } else imp(txt); };
+
+/* ----- Novo jogo: volta ao universo padrão de início ----- */
+async function newGame() {
+  if (!confirm(VT('NOVO JOGO\n\nIsto apaga TODO o universo atual (lutadores, títulos, shows, rivalidades, tag teams, facções, histórico, logos e banners) e volta ao padrão de início: brands e títulos originais, sem lutadores.\n\nSe você estiver logado, o universo na nuvem também será substituído.\n\nUma cópia de segurança fica em Backup > cópias automáticas. Para guardar só o elenco, use antes "Baixar lutadores".\n\nContinuar?', 'NEW GAME\n\nThis deletes the ENTIRE current universe (wrestlers, titles, shows, feuds, tag teams, factions, history, logos and banners) and goes back to the starting default: original brands and titles, no wrestlers.\n\nIf you are logged in, the universe in the cloud will be replaced too.\n\nA safety copy is kept under Backup > automatic copies. To keep only the roster, use "Download wrestlers" first.\n\nContinue?'))) return;
+  const t = prompt(VT('Para confirmar, digite NOVO JOGO:', 'To confirm, type NEW GAME:'));
+  if (t == null) return;
+  if (t.trim().replace(/\s+/g, ' ').toUpperCase() !== VT('NOVO JOGO', 'NEW GAME')) { alert(VT('Texto diferente. Nada foi apagado.', 'Text does not match. Nothing was deleted.')); return; }
+  try { await takeSnap('newgame'); } catch (e) {}
+  S = mig(null);   // mesmo caminho do primeiro uso do app: universo padrão (seed)
+  try { MSEL.clear(); } catch (e) {}
+  try { Object.keys(SEL).forEach(k => delete SEL[k]); } catch (e) {}
+  B = BR3[0]; tab = 'landing'; save(); draw(); window.scrollTo(0, 0);
+  vToast('✅ ' + VT('Novo jogo iniciado.', 'New game started.'));
+}
+
+/* ----- Redefinir o roster global: todos os lutadores voltam para a Free Agency ----- */
+function resetGlobalRoster() {
+  const alvo = S.roster.filter(r => r.role === 'Lutador' && r.brand !== 'Free Agency');
+  if (!alvo.length) { alert(VT('Nenhum lutador está em uma brand: todos já estão na Free Agency.', 'No wrestler is on a brand: everyone is already a free agent.')); return; }
+  const ids = new Set(alvo.map(r => r.id));
+  const titulos = S.titles.filter(t => t.champ && (ids.has(t.champ) || (((S.teams.find(x => x.id === t.champ) || {}).members) || []).some(m => ids.has(m))));
+  if (!confirm(VT('REDEFINIR ROSTER\n\n' + alvo.length + ' lutador(es) das brands vão para a Free Agency.' + (titulos.length ? '\n' + titulos.length + ' título(s) ficarão vagos (campeões atuais).' : '') + '\n\nNão mexe em shows, rivalidades, histórico, tag teams, facções nem managers. Os lutadores continuam cadastrados e podem ser contratados de novo.\n\nUma cópia de segurança fica em Backup > cópias automáticas.\n\nContinuar?', 'RESET ROSTER\n\n' + alvo.length + ' wrestler(s) on brands go to Free Agency.' + (titulos.length ? '\n' + titulos.length + ' title(s) will be vacated (current champions).' : '') + '\n\nShows, feuds, history, tag teams, factions and managers are untouched. Wrestlers stay registered and can be signed again.\n\nA safety copy is kept under Backup > automatic copies.\n\nContinue?'))) return;
+  const d = universeDate();
+  takeSnap('reset-roster').then(() => {
+    titulos.forEach(t => assignChampion(t, '', d));
+    alvo.forEach(r => { (S.moves = S.moves || []).unshift({date: d, id: r.id, name: r.name, from: r.brand, to: 'Free Agency', kind: 'cut'}); r.brand = 'Free Agency'; });
+    S.titles.forEach(t => { t.rank = (t.rank || []).filter(id => !ids.has(id)); });
+    S.weeklyPush = {};
+    if (S.pushBoard) { S.pushBoard.selected = {singles: [], tags: []}; S.pushBoard.activeBonus = {singles: [], tags: []}; }
+    try { MSEL.clear(); } catch (e) {}
+    save(); draw(); vToast('✅ ' + alvo.length + VT(' lutador(es) enviados para a Free Agency', ' wrestler(s) sent to Free Agency') + (titulos.length ? ' · ' + titulos.length + VT(' título(s) vago(s)', ' title(s) vacated') : ''));
+  }).catch(e => { console.error(e); alert(VT('Erro ao redefinir: ', 'Reset error: ') + (e && e.message || e)); });
 }
 
 draw();
